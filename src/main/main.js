@@ -10,7 +10,7 @@ const pricing = require('./pricing');
 const { log } = require('./log');
 const winapi = require('./winapi');
 const updater = require('./updater');
-const { popularBuilds, categoryDemand, prewarm: prewarmDemand } = require('./ninjaBuilds');
+const { popularBuilds, categoryDemand, prewarm: prewarmDemand, isBuildsUnavailable, buildsPageUrl } = require('./ninjaBuilds');
 const craft = require('./craft');
 const { themeMods } = require('./weights');
 const history = require('./history');
@@ -303,8 +303,8 @@ async function priceCheck(text, refresh = false, historyId = null) {
   // Demand for the item class (poe.ninja) — affects which mods are enabled and how strictly. It's cached,
   // so we wait only the first time and no longer than 1.5 s; if it's late — work without it.
   let demand = null;
-  if (!league) {
-    // league list didn't load — nothing to compute demand by
+  if (!league || isBuildsUnavailable()) {
+    // league list didn't load or poe.ninja builds API is closed — work without demand
   } else if (['Rare', 'Magic', 'Normal'].includes(item.rarity)) {
     const q = categoryDemand({ league, itemClass: item.itemClass, rarity: 'Rare', limit: 80, minLevel: demandLevel(), ...demandScope(item) },
       api.fetchBuffer).catch((e) => { log('demand', e.message); return null; });
@@ -455,7 +455,7 @@ async function initData() {
   const league = settings.get().league;
   api.loadNinja(league).catch(() => {});
   // Demand for the first hotkey: without it the window waits for poe.ninja (or shows the item without demand).
-  prewarmDemand(league, demandLevel(), api.fetchBuffer).catch((e) => log('demand prewarm', e.message));
+  prewarmDemand(league, demandLevel(), api.fetchBuffer).catch((e) => log('demand prewarm', e.code === 'BUILDS_CLOSED' ? 'poe.ninja builds API is closed' : e.message));
   craft.load(api.cached).catch((e) => log('craft data', e.message)); // mod pool — also for "missing key mod"
 }
 
@@ -716,12 +716,20 @@ app.whenReady().then(singleInstance).then((ok) => {
     await api.loadNinja(l).catch(() => {});
     return true;
   });
-  handle('builds', FROM.overlay, (_e, opts) => popularBuilds({ ...opts, league: curLeague(), limit: 5, minLevel: demandLevel() }, api.fetchBuffer));
+  handle('builds', FROM.overlay, async (_e, opts) => {
+    const league = curLeague();
+    try {
+      return await popularBuilds({ ...opts, league, limit: 5, minLevel: demandLevel() }, api.fetchBuffer);
+    } catch (e) {
+      if (e && e.code === 'BUILDS_CLOSED') return { unavailable: true, league, page: buildsPageUrl(league, opts) };
+      throw e;
+    }
+  });
   handle('craft', FROM.overlay, async () => {
     if (!lastItem) return { note: t('No item') };
     const league = curLeague();
     const rarity = 'Rare'; // normal and magic items are craft bases: look at demand for rares of that class
-    const d = await categoryDemand({ league, itemClass: lastItem.itemClass, rarity, limit: 80, minLevel: demandLevel(), ...demandScope(lastItem, lastThemeMods) },
+    const d = isBuildsUnavailable() ? null : await categoryDemand({ league, itemClass: lastItem.itemClass, rarity, limit: 80, minLevel: demandLevel(), ...demandScope(lastItem, lastThemeMods) },
       api.fetchBuffer).catch(() => null);
     const r = await craft.advise(lastItem, d && d.mods, api.cached, { priceKeys: lastPriceKeys });
     // Currency prices for crafting cost estimates (div each; not on poe.ninja — null).
@@ -741,7 +749,15 @@ app.whenReady().then(singleInstance).then((ok) => {
     const thin = Object.keys(prices).filter((name) => { const row = api.ninja.byName.get(name); return row && (row.volume || 0) < 10; });
     return { ...r, prices, thin, theme: d ? d.themed : [], themeBuilds: d ? d.total : null };
   });
-  handle('demand', FROM.overlay, async (_e, opts) => forBase(await categoryDemand({ ...opts, league: curLeague(), limit: 80, minLevel: demandLevel(), ...demandScope(lastItem, opts && opts.withMods) }, api.fetchBuffer), lastItem)); // 80 — to also find the item's mods outside the top 10
+  handle('demand', FROM.overlay, async (_e, opts) => {
+    const league = curLeague();
+    try {
+      return forBase(await categoryDemand({ ...opts, league, limit: 80, minLevel: demandLevel(), ...demandScope(lastItem, opts && opts.withMods) }, api.fetchBuffer), lastItem); // 80 — to also find the item's mods outside the top 10
+    } catch (e) {
+      if (e && e.code === 'BUILDS_CLOSED') return { unavailable: true, league, page: buildsPageUrl(league, opts) };
+      throw e;
+    }
+  });
   handle('copy', FROM.overlay, (_e, t) => clipboard.writeText(String(t).slice(0, 4000)));
   handle('demand-level', FROM.overlay, () => settings.get().demandLevel || 90);
   handle('set-demand-level', FROM.overlay, (_e, l) => { if (DEMAND_LEVELS.includes(l)) settings.set({ demandLevel: l }); });

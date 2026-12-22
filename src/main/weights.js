@@ -12,7 +12,7 @@ const CASTER = new Set(['Wands', 'Staves', 'Foci']);
 const ANY_KEY = [/^# to Level of all .*Skills$/, /^# to Spirit$/];
 
 const CRIT = [/^#% (increased|to) Critical Hit Chance/, /^#% (increased|to) Critical Damage Bonus/];
-const SPELL = [/^#% increased Spell Damage$/, /^#% increased Cast Speed$/, /^#% increased Critical Hit Chance for Spells$/,
+const SPELL = [/^#% (increased|more) Spell Damage$/, /^#% increased Cast Speed$/, /^#% increased Critical Hit Chance for Spells$/,
   /^#% increased (Elemental|Fire|Cold|Lightning|Chaos) Damage$/];
 
 const SLOT_KEY = {
@@ -23,6 +23,9 @@ const SLOT_KEY = {
   Helmets: [/^#% increased Rarity of Items found$/],
   Quivers: [/^#% increased Attack Speed$/, /^#% increased Projectile Speed$/, ...CRIT],
   Shields: [/Block chance/],
+  'Tower Shields': [/Block chance/],
+  'Crest Shields': [/Block chance/],
+  Targes: [/Block chance/],
   Bucklers: [/Block chance/],
   // A sceptre is an aura for allies: damage, attack speed and crit for them, and the Alloy's Puppet Master stacks (minion
   // levels and Spirit are keys anywhere).
@@ -97,7 +100,7 @@ const isWeak = (template) => WEAK_CI.test(template);
 // Key mods first (skill levels, Spirit…), then local defences (ES / armour / evasion — they decide caster vs attacker,
 // even when the price search folds them into the defence property), then the rest by importance. Attributes say little
 // (Dexterity on ES gloves is not an archer's sign) and are skipped. → up to n mod texts (first lines).
-const DEFENCE = /(increased (Energy Shield|Armour|Evasion Rating)|to maximum Energy Shield|to Armour|to Evasion Rating)/i;
+const DEFENCE = /(increased (Energy Shield|Armour|Evasion Rating|Runic Ward)|to maximum (Energy Shield|Runic Ward)|to Armour|to Evasion Rating)/i;
 const ATTRIBUTE = /to (Strength|Dexterity|Intelligence|all Attributes)\b/i;
 
 // Item niche: 2+ explicit mods of one theme — the item is for those builds, whatever the whole class wears. The price search

@@ -7,12 +7,12 @@ on the craft advisor and price estimation; what the code reads lives in `data/*.
 
 | File | What's inside | Patch / verified | What the code uses |
 |---|---|---|---|
-| [crafting-notes.md](crafting-notes.md) | Basic crafting rules of 0.5: slots, ilvl and Greater/Perfect thresholds, currency, essences, Alloys, omens, recipes; §6 — what is done in code and what is open | 0.5.5 / 2026-10-18 | `src/main/craft.js`, `src/shared/plancost.js` |
+| [crafting-notes.md](crafting-notes.md) | Basic crafting rules of 0.5: slots, ilvl and Greater/Perfect thresholds, currency, essences, Alloys, omens, recipes; §6 — what is done in code and what is open | 1.0 / 2026-12-22 (notes from 0.5.5) | `src/main/craft.js`, `src/shared/plancost.js` |
 | [crafting-tricks.md](crafting-tricks.md) | Techniques and combos: Desecration in detail, omen stacking, deterministic techniques, typical chains, traps | 0.5.5 / 2026-10-18 | craft plan (`plancost.js`) |
-| [crafting-methods-research.md](crafting-methods-research.md) | Lich omens, Abyss Gaze, Verisium, runes and soul cores, other currency (line by line) | 0.5.5e / 2026-10-18 | `src/shared/methods.js`, `data/crafting-methods-research.json` |
-| [corruption-sanctification.md](corruption-sanctification.md) | Vaal Orb, Infusers, double corruption, Sanctify, corruption mod pools by class | 0.5.5 / 2026-10-18 | `data/gamble-currency.json` (test `test/gamble.test.js` checks it against game data) |
+| [crafting-methods-research.md](crafting-methods-research.md) | Lich omens, Abyss Gaze, Verisium, runes and soul cores, other currency (line by line) | 1.0 / 2026-12-22 (Forgemarks marked `gap`) | `src/shared/methods.js`, `data/crafting-methods-research.json` |
+| [corruption-sanctification.md](corruption-sanctification.md) | Vaal Orb, Infusers, double corruption, Sanctify, corruption mod pools by class | 1.0 / 2026-12-22 | `data/gamble-currency.json` (test `test/gamble.test.js` checks it against game data) |
 | [jewels-crafting.md](jewels-crafting.md) | Jewels: pools, Liquid Emotions, Cranium, pricing, demand by base, exceeding the limit | 0.5.5 / 2026-10-19 | jewel crafting in `craft.js` |
-| [market-notes.md](market-notes.md) | Market and demand: what is expensive, how bases and drops are priced, 0.5.5 builds and the stats they need, tablets | 0.5.5 / 2026-10-18 | nothing yet — ideas for price estimation |
+| [market-notes.md](market-notes.md) | Market and demand: what is expensive, how bases and drops are priced, 0.5.5 builds and the stats they need, tablets | 1.0 / 2026-12-22 (poe.ninja builds API closed) | fallback class priorities in `craft.js` |
 
 Game data the documents rely on: RePoE (`repoe-mods.json`, `repoe-base-items.json` in the program cache,
 the snapshot for tests — `test/fixtures/data`), the trade reference data (`stats.json`), poe.ninja.

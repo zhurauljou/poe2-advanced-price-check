@@ -250,11 +250,12 @@ body:not([data-tab="price"]) .tp .tp-op, body:not([data-tab="price"]) .tp .tp-in
 /* ---- Price / Demand tabs (like "Flip cycles · Pairs" in the flipper) ---- */
 .tab { display: flex; flex-direction: column; gap: 10px; }
 /* Two equal full-width tabs: the active one — with a backing and a gold line below, so Demand is visible. */
-.tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; border: 1px solid #3d3a33; background: #0a0d12;
+.tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid #3d3a33; background: #0a0d12;
         box-shadow: inset 0 1px 0 rgba(255, 224, 138, .05); }
 .tabs button { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px;
                padding: 0 10px; background: none; border: 0; border-radius: 0; box-shadow: none;
                font: 700 var(--t-16) var(--sc); letter-spacing: .04em; color: var(--bronze); }
+.tabs button[hidden] { display: none; }
 .tabs button + button { border-left: 1px solid #3d3a33; }
 .tabs button:hover { background: rgba(218, 193, 142, .05); color: var(--cream); }
 .tabs button.on { color: var(--cream); text-shadow: 0 0 14px rgba(241, 228, 194, .25);

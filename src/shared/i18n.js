@@ -820,6 +820,10 @@
     'Restart & install': 'Перезапустить и установить',
     'Update check failed': 'Не удалось проверить обновления',
     'Check for updates': 'Проверить обновления',
+    'poe.ninja builds API is closed': 'API билдов poe.ninja закрыт',
+    'poe.ninja restricted third-party access to build stats. Economy prices still work; open the site in your browser to see builds.': 'poe.ninja ограничил доступ сторонних программ к статистике билдов. Цены экономики работают; открыть билды можно в браузере.',
+    'Using built-in class priorities (poe.ninja builds API is closed)': 'Встроенные приоритеты класса (API билдов poe.ninja закрыт)',
+    'Demand: built-in class priorities (poe.ninja builds API is closed). Prices: poe.ninja and the trade site.': 'Спрос: встроенные приоритеты класса (API билдов poe.ninja закрыт). Цены: poe.ninja и трейд.',
   };
 
   let lang = 'en';

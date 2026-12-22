@@ -13,10 +13,16 @@ Module._load = function (r, ...a) { if (r === 'electron') return { net: { fetch 
 
 const load = (n) => JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(__dirname, 'fixtures', 'data', `${n}.gz`))).toString('utf8'));
 // The game's "Item Class:" → item_class in RePoE.
-const CLASS = { 'Body Armours': 'Body Armour', Helmets: 'Helmet', Gloves: 'Gloves', Boots: 'Boots', Shields: 'Shield', Bucklers: 'Buckler',
-  Foci: 'Focus', Quivers: 'Quiver', Amulets: 'Amulet', Rings: 'Ring', Belts: 'Belt', Jewels: 'Jewel', Wands: 'Wand', Staves: 'Staff',
-  Sceptres: 'Sceptre', Quarterstaves: 'Warstaff', Bows: 'Bow', Crossbows: 'Crossbow', Spears: 'Spear', 'One Hand Maces': 'One Hand Mace',
-  'Two Hand Maces': 'Two Hand Mace', Talismans: 'Talisman' };
+const CLASS = {
+  'Body Armours': 'Body Armour', Helmets: 'Helmet', Gloves: 'Gloves', Boots: 'Boots',
+  'Tower Shields': 'TowerShield', 'Crest Shields': 'CrestShield', Targes: 'Targe', Bucklers: 'Buckler',
+  Foci: 'Focus', Quivers: 'Quiver', Amulets: 'Amulet', Rings: 'Ring', Belts: 'Belt', Jewels: 'Jewel',
+  Wands: 'Wand', Staves: 'Staff', Sceptres: 'Sceptre', Quarterstaves: 'Warstaff', Bows: 'Bow',
+  Crossbows: 'Crossbow', Spears: 'Spear', 'One Hand Maces': 'One Hand Mace', 'Two Hand Maces': 'Two Hand Mace',
+  'One Hand Swords': 'One Hand Sword', 'Two Hand Swords': 'Two Hand Sword',
+  'One Hand Axes': 'One Hand Axe', 'Two Hand Axes': 'Two Hand Axe',
+  Daggers: 'Dagger', Claws: 'Claw', Flails: 'Flail', Talismans: 'Talisman',
+};
 // Mod text without RePoE markup; "(20-10)% reduced" and "(10-20)% reduced" are the same thing.
 const norm = (x) => String(x).replace(/\[(?:[^|\]]*\|)?([^\]]*)\]/g, '$1').replace(/–/g, '-').replace(/\n/g, ' / ')
   .replace(/\((\d+)-(\d+)\)% reduced/, (a, p, q) => `(${Math.min(p, q)}-${Math.max(p, q)})% reduced`);

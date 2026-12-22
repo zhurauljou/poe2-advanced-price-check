@@ -33,7 +33,7 @@ const SCENARIOS = [
   { name: 'amulet-enhancement', class: 'Amulets', theme: ['9% increased Rarity of Items found', '+33 to Spirit'] },
 ];
 const UNIQUES = ['Heart of the Well'];
-const PRICE_TYPES = ['Currency', 'Ritual', 'Abyss', 'Essences', 'Runes', 'Verisium', 'Delirium', 'Breach', 'SoulCores'];
+const PRICE_TYPES = ['Currency', 'Ritual', 'Abyss', 'Essences', 'Runes', 'Verisium', 'Delirium', 'Breach', 'SoulCores', 'Forgemarks'];
 
 (async () => {
   const leagues = await (await fetch('https://www.pathofexile.com/api/trade2/data/leagues', { headers: { 'User-Agent': 'poe2-price-checker' } })).json();

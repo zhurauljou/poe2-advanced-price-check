@@ -3,7 +3,7 @@
 // Perfect — on a rare: removes a random mod and adds ITS OWN mod (a different one, each slot has its own).
 
 const BODY = 'Body Armours', HELM = 'Helmets', GLOVES = 'Gloves', BOOTS = 'Boots', BELT = 'Belts', RING = 'Rings', AMULET = 'Amulets';
-const SHIELD = ['Shields', 'Bucklers'];
+const SHIELD = ['Shields', 'Tower Shields', 'Crest Shields', 'Targes', 'Bucklers'];
 const ARMOUR = [BODY, HELM, GLOVES, BOOTS, ...SHIELD];
 const JEWELLERY = [RING, AMULET];
 const MELEE_1H = ['One Hand Maces', 'One Hand Swords', 'One Hand Axes', 'Claws', 'Daggers', 'Spears', 'Flails'];
@@ -44,7 +44,7 @@ const ESSENCES = [
     perfect: [[MARTIAL, '(20–25)% chance to gain Onslaught on Killing Hits with this Weapon']] },
   { name: 'Seeking', re: /critical hit chance/, tiers: [[MARTIAL, '1.51–2.1', '2.11–2.7', '3.11–3.8'], [CASTER, '34–39', '40–46', '47–53'], [STAFF, '50–59', '60–69', '70–79']],
     perfect: [[[BODY], 'Hits against you have (40–50)% reduced Critical Damage Bonus']] },
-  { name: 'Sorcery', re: /^#% increased spell damage$/, tiers: [[CASTER, '35–44', '55–64', '75–89'], [STAFF, '69–88', '109–128', '149–188']],
+  { name: 'Sorcery', re: /^#% (increased|more) spell damage$/, tiers: [[CASTER, '35–44', '55–64', '75–89'], [STAFF, '69–88', '109–128', '149–188']],
     perfect: [[['Wands'], '+3 to Level of all Spell Skills'], [STAFF, '+5 to Level of all Spell Skills']] },
   { name: 'Alacrity', re: /^#% increased cast speed$/, tiers: [[CASTER, '13–16', '17–20', '25–28'], [STAFF, '20–25', '26–31', '38–43']],
     perfect: [[CASTER, '(18–20)% increased Mana Cost Efficiency'], [STAFF, '(28–32)% increased Mana Cost Efficiency']] },

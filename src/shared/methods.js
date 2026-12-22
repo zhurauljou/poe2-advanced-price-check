@@ -63,13 +63,17 @@
       note: 'осквернённые редкие кольцо или амулет: после N убийств один случайный мод теряет тир, остальные перекатываются до 110% максимума тира (docs/crafting-methods-research.md §6)' },
     { id: 'divine-implicit', op: 'reroll-implicit', model: 'advice', currencies: ['Omen of the Blessed'], note: 'Divine перекатывает только implicit' },
     { id: 'chance', op: 'to-unique', model: 'ignore', currencies: ['Omen of Chance', 'Omen of the Ancients'], reason: 'Orb of Chance — гамбл в уник, не крафт' },
+    // ---- Conquerors of Wraeclast (1.0): Forgemarks & Bloodmarks ----
+    { id: 'forgemarks', op: 'reforge-fracture', model: 'gap',
+      match: /^Bloodvial of |^(Crimson|Sanguine|Sovereign) Iron$|^(Scarlet|Incurable|Undying) Hide$|^(Vermilion|Auric|Eternal) Gold$|^Raw Bloodstone$|^Sanguar (Resin|Thread|Oil)$/,
+      note: 'Conquerors of Wraeclast Reforging Bench: перековка и фрактурирование модов (Bloodvials, Iron/Hide/Gold, Bloodstone, Sanguar)' },
     // ---- not about crafting items ----
     { id: 'not-items', op: 'none', model: 'ignore', reason: 'карты, триалы, камни, ключи, обмен',
       currencies: ['Scroll of Wisdom', 'Chance Shard', 'Mirror of Kalandra', 'Cryptic Key', "Gemcutter's Prism", "Glassblower's Bauble",
         'Lesser Jeweller\'s Orb', "Greater Jeweller's Orb", "Perfect Jeweller's Orb", 'An Audience with the King', 'Head of the King', 'Sacred Bloom',
         "Artificer's Shard", 'Transmutation Shard', 'Regal Shard', 'Orb of Chance', 'Fracturing Shard', 'Crystallised Corruption', 'Breach Splinter', 'Breachstone',
         'Ancient Infuser', 'Core Destabiliser', 'Orb of Extraction', 'Perfect Flux', 'Thaumaturgic Flux', 'Masterwork Rune'],
-      match: /^Omen of (the Hunt|Gambling|Refreshment|Reinforcements|Secret Compartments|Bartering|Chaotic \w+|Resurgence|Answered Prayers|Amelioration)$/ },
+      match: /^Omen of (the Hunt|Gambling|Refreshment|Reinforcements|Secret Compartments|Bartering|Chaotic \w+|Resurgence|Answered Prayers|Amelioration)$|'s Saga$/ },
   ];
 
   const byName = (name) => M.find((m) => (m.currencies || []).includes(name) || (m.tiers || []).some(([n]) => n === name)

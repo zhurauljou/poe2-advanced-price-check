@@ -48,11 +48,18 @@ const AUG_GROUPS = {
   armour: classes.ARMOUR,
   'martial weapon': classes.MARTIAL_WEAPONS,
   'caster weapon': classes.CASTER_WEAPONS,
+  shields: ['Shields', 'Tower Shields', 'Crest Shields', 'Targes', 'Bucklers'],
+  'other shields': ['Shields', 'Tower Shields', 'Crest Shields', 'Targes'],
+  'parrying shields': ['Bucklers', 'Targes'],
+  sword: ['One Hand Swords', 'Two Hand Swords'],
 };
 AUG_GROUPS.weapon = [...AUG_GROUPS['martial weapon'], ...AUG_GROUPS['caster weapon'], 'Sceptres'];
 const AUG_SINGLE = { staff: 'Staves', quarterstaff: 'Quarterstaves', wand: 'Wands', sceptre: 'Sceptres', bow: 'Bows', crossbow: 'Crossbows', spear: 'Spears',
-  talisman: 'Talismans', 'one hand mace': 'One Hand Maces', 'two hand mace': 'Two Hand Maces', shields: 'Shields', shield: 'Shields', buckler: 'Bucklers',
-  bucklers: 'Bucklers', focus: 'Foci', helmet: 'Helmets', gloves: 'Gloves', boots: 'Boots', 'body armour': 'Body Armours' };
+  talisman: 'Talismans', 'one hand mace': 'One Hand Maces', 'two hand mace': 'Two Hand Maces',
+  'one hand sword': 'One Hand Swords', 'two hand sword': 'Two Hand Swords', 'one hand axe': 'One Hand Axes', 'two hand axe': 'Two Hand Axes',
+  dagger: 'Daggers', claw: 'Claws', flail: 'Flails', trap: 'Traps',
+  shields: 'Shields', shield: 'Shields', 'tower shield': 'Tower Shields', 'crest shield': 'Crest Shields', targe: 'Targes',
+  buckler: 'Bucklers', bucklers: 'Bucklers', focus: 'Foci', helmet: 'Helmets', gloves: 'Gloves', boots: 'Boots', 'body armour': 'Body Armours' };
 function augFits(target, itemClass) {
   if (Array.isArray(target)) return target.includes(itemClass);
   const parts = String(target).replace(/\[(?:[^|\]]*\|)?([^\]]*)\]/g, '$1').toLowerCase().split(/, | or | and /);
@@ -162,6 +169,30 @@ const topValue = (text) => {
   return m ? +m[1] : null;
 };
 
+const FALLBACK_CORE = /(to maximum life|to maximum energy shield|to maximum runic ward|increased (armour|evasion rating|energy shield|runic ward|physical damage|elemental damage with attacks|attack speed|cast speed|movement speed|spirit|spell damage|rarity of items found|block chance)|more spell damage|to (fire|cold|lightning|chaos|all elemental) resistances?|adds # to # (physical|fire|cold|lightning|chaos) damage|level of all .*skills|critical (hit chance|damage bonus|spell damage))/i;
+const FALLBACK_SECONDARY = /(to maximum mana|to (strength|dexterity|intelligence|all attributes)|gain #% of damage as extra|life regeneration|armour also applies to elemental)/i;
+
+// Built-in class priorities when poe.ninja demand is unavailable (e.g. builds API closed).
+function fallbackDemandMods(onBase, item, ilvl) {
+  const seen = new Set();
+  const lines = [];
+  const push = (l) => { const k = String(l || '').toLowerCase().replace(/\+#/g, '#').trim(); if (k && !seen.has(k)) { seen.add(k); lines.push(k); } };
+  for (const m of onBase) {
+    if (m.domain !== 'item' || m.is_essence_only || (m.required_level || 0) > ilvl) continue;
+    for (const l of m.lines || []) push(l);
+  }
+  for (const x of [...perfectFor(item.itemClass).map((p) => p.mod), ...corruptedFor(item.itemClass).map((c) => c.text)]) {
+    for (const l of templates(String(x || '').replace(/–/g, '-').replace(/ \/ /g, '\n'))) push(l);
+  }
+  const out = [];
+  for (const l of lines) {
+    if (isWeak(l)) continue;
+    const pct = isKey(item.itemClass, l) ? 75 : FALLBACK_CORE.test(l) ? 50 : FALLBACK_SECONDARY.test(l) ? 25 : 0;
+    if (pct) out.push({ name: l, pct });
+  }
+  return out;
+}
+
 // item — the parsed item (item.affixes from the advanced format), demandMods — [{ name, pct }] from poe.ninja.
 // priceKeys — templates the price search keeps whatever happens (src/main/pricing.js key mods): they hold the item's price,
 // so the plan never removes them.
@@ -268,7 +299,9 @@ async function advise(item, demandMods, cached, { priceKeys = [] } = {}) {
   // Mod key for comparison: lowercase, no "+" before the number — like RePoE mod lines (templates); poe.ninja
   // and trade sometimes have the plus and sometimes not ("+# maximum stacks of Puppet Master" vs "# maximum stacks…").
   const key = (s) => s.toLowerCase().replace(/\+#/g, '#');
-  const want = new Map((demandMods || []).filter((r) => r.pct >= WANT_PCT).map((r) => [key(r.name), r.pct]));
+  const fallbackDemand = !(demandMods && demandMods.length);
+  const effDemand = fallbackDemand ? fallbackDemandMods(onBase, item, ilvl) : demandMods;
+  const want = new Map(effDemand.filter((r) => r.pct >= WANT_PCT).map((r) => [key(r.name), r.pct]));
   // Rare weapon without an Aldur rune: the mods' element can be changed with a rune (Passion / Ire / Breath / Betrayal) — demand for an
   // elemental mod is taken from the best element (Extra Cold on a staff counts as Extra Fire), and the best element is suggested.
   const aldur = item.rarity === 'Rare' && ALDUR_WEAPONS.has(item.itemClass) && !(item.modLines || []).some((l) => /^Forged by the \w+ of Aldur$/.test(l.text));
@@ -590,7 +623,7 @@ async function advise(item, demandMods, cached, { priceKeys = [] } = {}) {
     const junk = top == null ? [] : [...lv.values()].filter((x) => !wanted.includes(x) && x.levels.some((l) => l > top));
     if (top != null && top < ilvl && junk.length) ilvlHint = { from: top, ilvl, junk: junk.map((x) => x.lines.join(' / ')).slice(0, 4), more: Math.max(0, junk.length - 4) };
   }
-  if (item.rarity === 'Normal') return { normal: transmuteOptions(normal, sidePool, nOf, ilvl, jewel, tierW), popular: normal.slice(0, 8), chanceMeta, ilvlHint };
+  if (item.rarity === 'Normal') return { normal: transmuteOptions(normal, sidePool, nOf, ilvl, jewel, tierW), popular: normal.slice(0, 8), chanceMeta, ilvlHint, fallbackDemand };
   const sections = [];
 
   // 0. Magic → rare: an essence gives a guaranteed mod, Regal — a random one from the whole pool.
@@ -862,7 +895,7 @@ async function advise(item, demandMods, cached, { priceKeys = [] } = {}) {
   }
   const runesIn = (item.modLines || []).filter((l) => l.tag === 'rune').length;
   const gamble = gambleFor(item, tags);
-  return { open, max, sections, goal, gamble, augments, freeSockets: Math.max(0, (item.sockets || 0) - runesIn), chanceMeta, ilvlHint, source: 'RePoE (game files) · demand: poe.ninja' };
+  return { open, max, sections, goal, gamble, augments, freeSockets: Math.max(0, (item.sockets || 0) - runesIn), chanceMeta, ilvlHint, fallbackDemand, source: fallbackDemand ? 'RePoE (game files) · built-in class priorities' : 'RePoE (game files) · demand: poe.ninja' };
 }
 
 // Candidates for a slot, by the use of one attempt: demand × the odds of the goal tier (the even-pool guess while the odds

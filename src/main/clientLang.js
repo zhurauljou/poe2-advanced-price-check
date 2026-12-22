@@ -18,7 +18,7 @@ const LANGS = {
     // "Key: value" — property keys; longer before shorter ("Item Level" before "Level").
     props: [
       ['Уровень предмета', 'Item Level'], ['Качество', 'Quality'], ['Броня', 'Armour'], ['Уклонение', 'Evasion Rating'],
-      ['Энергетический щит', 'Energy Shield'], ['Дух', 'Spirit'], ['Физический урон', 'Physical Damage'],
+      ['Энергетический щит', 'Energy Shield'], ['Рунический барьер', 'Runic Ward'], ['Дух', 'Spirit'], ['Физический урон', 'Physical Damage'],
       ['Урон от огня', 'Fire Damage'], ['Урон от холода', 'Cold Damage'], ['Урон от молнии', 'Lightning Damage'],
       ['Урон от стихий', 'Elemental Damage'], ['Урон хаосом', 'Chaos Damage'], ['Шанс крит. попадания', 'Critical Hit Chance'],
       ['Атак в секунду', 'Attacks per Second'], ['Шанс блока', 'Block chance'], ['Размер стопки', 'Stack Size'],
@@ -50,7 +50,8 @@ const LANGS = {
 };
 
 // Item class by base category (as in RePoE: "Body Armour") → as the game writes it in "Item Class:" ("Body Armours").
-const CLASS_PLURAL = { Staff: 'Staves', Quarterstaff: 'Quarterstaves', Focus: 'Foci', Gloves: 'Gloves', Boots: 'Boots' };
+const CLASS_PLURAL = { Staff: 'Staves', Quarterstaff: 'Quarterstaves', Warstaff: 'Quarterstaves', Focus: 'Foci', Gloves: 'Gloves', Boots: 'Boots',
+  Shield: 'Tower Shields', TowerShield: 'Tower Shields', CrestShield: 'Crest Shields', Targe: 'Targes', TrapTool: 'Traps' };
 const plural = (c) => CLASS_PLURAL[c] || (/s$/.test(c) ? c : `${c}s`);
 
 let data = null; // { lang, items: Map ru → [entry], uniques: Map ru → [entry], bases: [{ ru, en, category }] }

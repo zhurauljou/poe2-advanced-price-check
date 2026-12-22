@@ -141,15 +141,40 @@ function getDict(hash, fetchBuffer, props) {
 function loadIndex(fetchBuffer) {
   return once('index', async () => {
     const d = JSON.parse(Buffer.from(await fetchBuffer(`${NINJA}/data/index-state`)).toString('utf8'));
-    indexCache = { at: Date.now(), list: d.snapshotVersions || [] };
+    indexCache = {
+      at: Date.now(),
+      list: d.snapshotVersions || [],
+      leagues: [...(d.buildLeagues || []), ...(d.oldBuildLeagues || [])],
+    };
   });
+}
+
+function isBuildsUnavailable() {
+  return !!(indexCache && Date.now() - indexCache.at < INDEX_TTL && !indexCache.list.length);
+}
+
+function buildsPageUrl(league, opts = {}) {
+  const l = String(league || '').toLowerCase();
+  const hit = indexCache && Array.isArray(indexCache.leagues)
+    ? indexCache.leagues.find((x) => (x.name || '').toLowerCase() === l || (x.url || '').toLowerCase() === l)
+    : null;
+  const slug = (hit && hit.url) || l.replace(/[^a-z0-9]/g, '');
+  const base = slug ? `https://poe.ninja/poe2/builds/${encodeURIComponent(slug)}` : 'https://poe.ninja/poe2/builds';
+  if (opts && opts.uniqueName) return `${base}?items=${encodeURIComponent(opts.uniqueName)}`;
+  return base;
+}
+
+function buildsClosedError() {
+  const err = new Error('poe.ninja builds API is closed');
+  err.code = 'BUILDS_CLOSED';
+  return err;
 }
 
 async function snapshot(league, fetchBuffer) {
   if (!indexCache) await loadIndex(fetchBuffer);
   else if (Date.now() - indexCache.at > INDEX_TTL) loadIndex(fetchBuffer).catch(() => {}); // stale — answer now, refresh in the background
   const list = indexCache.list;
-  if (!list.length) throw new Error('poe.ninja: no build snapshots');
+  if (!list.length) throw buildsClosedError();
   if (!league) return list[0];
   const l = String(league).toLowerCase();
   const s = list.find((x) => x.url.toLowerCase() === l || x.name.toLowerCase() === l || x.snapshotName === l);
@@ -379,4 +404,4 @@ async function prewarm(league, minLevel, fetchBuffer) {
   await search(snap, levelParams(minLevel), undefined, fetchBuffer);
 }
 
-module.exports = { popularBuilds, categoryDemand, prewarm };
+module.exports = { popularBuilds, categoryDemand, prewarm, isBuildsUnavailable, buildsPageUrl };

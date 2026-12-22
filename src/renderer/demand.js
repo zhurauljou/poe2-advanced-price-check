@@ -19,7 +19,13 @@ let buildsSeq = 0;
 // Latest Demand tab data — to re-render on language change.
 let lastBuilds = null;
 let lastDemand = null;
+function buildsClosedHtml(title, page) {
+  return `<div class="sect"><span>${title}</span></div>${voidState('◇', t('poe.ninja builds API is closed'), t('poe.ninja restricted third-party access to build stats. Economy prices still work; open the site in your browser to see builds.'))}<button class="link bopen" data-url="${esc(page)}">poe.ninja ↗</button>`;
+}
+
 async function loadBuilds() {
+  const demandTab = document.querySelector('#tabs [data-tab="demand"]');
+  if (demandTab && demandTab.hidden) return;
   const q = buildsQuery();
   const box = $('builds');
   if (!q) { box.hidden = true; return; }
@@ -31,6 +37,14 @@ async function loadBuilds() {
   try {
     const b = await window.pc.builds(q);
     if (seq !== buildsSeq) return;
+    if (b && b.unavailable) {
+      const badge = $('demandBadge');
+      if (badge) { badge.className = 'badge'; badge.textContent = ''; badge.title = ''; }
+      box.innerHTML = buildsClosedHtml(t('Popular builds'), b.page);
+      if ($('demand').dataset.unavailable) $('demand').hidden = true;
+      fit();
+      return;
+    }
     lastBuilds = b;
     renderBuilds(b);
   } catch (e) {
@@ -44,8 +58,11 @@ async function loadBuilds() {
 let demandSeq = 0;
 let demandAll = false; // true — demand across all builds of the class, without the item's theme
 async function loadDemand() {
+  const demandTab = document.querySelector('#tabs [data-tab="demand"]');
+  if (demandTab && demandTab.hidden) return;
   const { item, filters: f } = state;
   const box = $('demand');
+  delete box.dataset.unavailable;
   if (!f || !f.category || !['Rare', 'Magic', 'Normal'].includes(item.rarity)) { box.hidden = true; return; }
   const seq = ++demandSeq;
   box.hidden = false;
@@ -58,6 +75,13 @@ async function loadDemand() {
     const withMods = demandAll || !q ? [] : (state.theme && state.theme.length ? state.theme : (q.mods || []).slice(0, 2));
     const d = await window.pc.demand({ itemClass: item.itemClass, rarity: 'Rare', withMods });
     if (seq !== demandSeq) return;
+    if (d && d.unavailable) {
+      box.dataset.unavailable = '1';
+      if (!$('builds').hidden) box.hidden = true;
+      else box.innerHTML = buildsClosedHtml(t('Demand'), d.page);
+      fit();
+      return;
+    }
     lastDemand = d;
     renderDemand(d);
   } catch (e) {

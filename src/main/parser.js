@@ -68,7 +68,7 @@ const NOT_MODS = new Set(['Corrupted', 'Twice Corrupted', 'Mirrored', 'Unidentif
 const MAP_PROPS = [
   [/^Waystone Tier$/i, 'map_tier'], [/Pack Size/i, 'map_packsize'], [/^Item Rarity$/i, 'map_iir'],
   [/Waystone Drop Chance/i, 'map_bonus'], [/Revives/i, 'map_revives'], [/Magic Monsters|Monster Effectiveness/i, 'map_magic_monsters'],
-  [/Rare Monsters|Monster Rarity/i, 'map_rare_monsters'], [/Gold/i, 'map_gold'], [/Experience/i, 'map_experience'],
+  [/Rare Monsters|Monster Rarity/i, 'map_rare_monsters'],
 ];
 
 function num(s) {
@@ -134,8 +134,8 @@ function parseItem(text) {
   for (const sec of sections.slice(1)) {
     for (const l of sec) {
       let m;
-      if ((m = l.match(/^(Armour|Evasion Rating|Energy Shield|Spirit): (\d+)/))) {
-        item.props[{ Armour: 'ar', 'Evasion Rating': 'ev', 'Energy Shield': 'es', Spirit: 'spirit' }[m[1]]] = +m[2];
+      if ((m = l.match(/^(Armour|Evasion Rating|Energy Shield|Spirit|Runic Ward): (\d+)/))) {
+        item.props[{ Armour: 'ar', 'Evasion Rating': 'ev', 'Energy Shield': 'es', Spirit: 'spirit', 'Runic Ward': 'ward' }[m[1]]] = +m[2];
       } else if ((m = l.match(/^(Physical|Fire|Cold|Lightning|Chaos|Elemental) Damage: (.+)$/))) {
         const hits = [...m[2].matchAll(/(\d+)-(\d+)/g)].map((x) => (+x[1] + +x[2]) / 2);
         dmg[m[1]] = (dmg[m[1]] || 0) + hits.reduce((s, v) => s + v, 0);

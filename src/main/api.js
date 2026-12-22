@@ -225,7 +225,7 @@ const tradeLeagues = () => cached('leagues.json', `${TRADE}/api/trade2/data/leag
 // ---------- poe.ninja: exchange prices ----------
 const NINJA_TYPES = [
   'Currency', 'Fragments', 'Runes', 'Essences', 'Ritual', 'Expedition', 'Delirium', 'Breach', 'Abyss',
-  'SoulCores', 'UncutGems', 'LineageSupportGems', 'Idols', 'Verisium',
+  'SoulCores', 'UncutGems', 'LineageSupportGems', 'Idols', 'Verisium', 'Forgemarks',
 ];
 
 // rates: how many chaos / exalted per 1 div and how many div per 1 mirror — for showing prices in the window.

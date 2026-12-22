@@ -64,7 +64,9 @@ const CATEGORY = {
   'One Hand Swords': 'weapon.onesword', 'Two Hand Swords': 'weapon.twosword', 'One Hand Axes': 'weapon.oneaxe',
   'Two Hand Axes': 'weapon.twoaxe', Talismans: 'weapon.talisman', Wands: 'weapon.wand', Sceptres: 'weapon.sceptre',
   Staves: 'weapon.staff', Helmets: 'armour.helmet', 'Body Armours': 'armour.chest', Gloves: 'armour.gloves',
-  Boots: 'armour.boots', Quivers: 'armour.quiver', Shields: 'armour.shield', Foci: 'armour.focus', Bucklers: 'armour.buckler',
+  Boots: 'armour.boots', Quivers: 'armour.quiver', Shields: 'armour.shield', 'Tower Shields': 'armour.towershield',
+  'Crest Shields': 'armour.crestshield', Targes: 'armour.targe', Foci: 'armour.focus', Bucklers: 'armour.buckler',
+  Traps: 'weapon.trap',
   Amulets: 'accessory.amulet', Belts: 'accessory.belt', Rings: 'accessory.ring', Jewels: 'jewel', Charms: 'flask.charm',
   'Life Flasks': 'flask.life', 'Mana Flasks': 'flask.mana', Waystones: 'map.waystone', Relics: 'sanctum.relic',
 };
@@ -104,7 +106,7 @@ function minFor(v, range, importance) {
 const LOCAL_COVERED = {
   // «#% increased Energy Shield», «# to maximum Energy Shield», «#% increased Armour, Evasion and Energy Shield»…
   // but not «#% increased Energy Shield Recharge Rate».
-  defence: /^(#% increased|# to) (maximum )?(Armour|Evasion Rating|Evasion|Energy Shield)((,| and) (Armour|Evasion|Energy Shield))*( \(Local\))?$/,
+  defence: /^(#% increased|# to) (maximum )?(Armour|Evasion Rating|Evasion|Energy Shield|Runic Ward)((,| and) (Armour|Evasion|Energy Shield|Runic Ward))*( \(Local\))?$/,
   damage: /^(Adds # to # (Physical|Fire|Cold|Lightning|Chaos) Damage|#% increased (Physical Damage|Attack Speed))( \(Local\))?$/,
   // A sceptre's «#% increased Spirit» is in its Spirit (every sceptre has the same base Spirit).
   spirit: /^#% increased Spirit( \(Local\))?$/,
@@ -114,6 +116,7 @@ const PROPS = [
   { key: 'ar', label: 'Armour', covers: 'defence' },
   { key: 'ev', label: 'Evasion', covers: 'defence' },
   { key: 'es', label: 'Energy Shield', covers: 'defence' },
+  { key: 'ward', label: 'Runic Ward', covers: 'defence' },
   // tight: the number players compare a sceptre by — searched no less than ours, relaxing goes only to −3% and never drops it.
   { key: 'spirit', label: 'Spirit', covers: 'spirit', tight: true },
   { key: 'dps', label: 'DPS', covers: 'damage' },
@@ -129,8 +132,6 @@ const PROPS = [
   { key: 'map_magic_monsters', label: 'Magic Monsters', covers: null, group: 'map' },
   { key: 'map_rare_monsters', label: 'Rare Monsters', covers: null, group: 'map' },
   { key: 'map_revives', label: 'Revives', covers: null, group: 'map' },
-  { key: 'map_gold', label: 'Gold', covers: null, group: 'map' },
-  { key: 'map_experience', label: 'Experience', covers: null, group: 'map' },
   // Tablet: how many uses are left — a pseudo stat on trade.
   { key: 'uses', label: 'Uses Remaining', covers: null, group: 'pseudo', statId: 'pseudo.pseudo_number_of_uses_remaining' },
 ];

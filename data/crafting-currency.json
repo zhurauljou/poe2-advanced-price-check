@@ -1,7 +1,7 @@
 {
   "meta": {
-    "patch": "0.5.5 (content update 0.5.0 'Return of the Ancients'), league Forbidden Rites",
-    "compiled": "2026-10-17",
+    "patch": "1.0 (Conquerors of Wraeclast)",
+    "compiled": "2026-12-22",
     "sources": [
       "https://poe2db.tw/us/Essence",
       "https://poe2db.tw/us/Essence_of_Hysteria",
@@ -106,7 +106,10 @@
         {
           "classes": [
             "Shields",
-            "Bucklers"
+            "Bucklers",
+            "Tower Shields",
+            "Crest Shields",
+            "Targes"
           ],
           "text": "(20-24)% increased Block chance",
           "affix": "Prefix",
@@ -227,7 +230,17 @@
             "Crossbows",
             "Talismans",
             "Foci",
-            "Bucklers"
+            "Bucklers",
+            "Tower Shields",
+            "Crest Shields",
+            "Targes",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "Bears the Mark of the Abyssal Lord",
           "affix": "Prefix",
@@ -255,7 +268,17 @@
             "Crossbows",
             "Talismans",
             "Foci",
-            "Bucklers"
+            "Bucklers",
+            "Tower Shields",
+            "Crest Shields",
+            "Targes",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "Bears the Mark of the Abyssal Lord",
           "affix": "Suffix",
@@ -397,7 +420,14 @@
             "Talismans",
             "Sceptres",
             "Staves",
-            "Wands"
+            "Wands",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "+(51-74) to maximum Runic Ward",
           "affix": "Suffix",
@@ -406,7 +436,10 @@
         {
           "classes": [
             "Shields",
-            "Bucklers"
+            "Bucklers",
+            "Tower Shields",
+            "Crest Shields",
+            "Targes"
           ],
           "text": "Recover (10-15) Runic Ward when you Block",
           "affix": "Suffix",
@@ -496,7 +529,10 @@
           "classes": [
             "Shields",
             "Bucklers",
-            "Foci"
+            "Foci",
+            "Tower Shields",
+            "Crest Shields",
+            "Targes"
           ],
           "text": "(30-49)% increased Totem Placement speed",
           "affix": "Suffix",
@@ -574,7 +610,14 @@
             "Bows",
             "Quarterstaves",
             "Crossbows",
-            "Talismans"
+            "Talismans",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "(20-30)% increased Magnitude of Ailments you inflict",
           "affix": "Suffix",
@@ -638,7 +681,7 @@
           "classes": [
             "Quivers"
           ],
-          "text": "(25-35)% chance to Chain an additional time",
+          "text": "Projectile Attacks have (25-35)% chance to Chain",
           "affix": "Suffix",
           "requiredLevel": 36
         },
@@ -675,7 +718,14 @@
             "Talismans",
             "Sceptres",
             "Staves",
-            "Wands"
+            "Wands",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "(20-30)% increased effect of Socketed Augment Items",
           "affix": "Suffix",
@@ -689,7 +739,10 @@
             "Boots",
             "Shields",
             "Bucklers",
-            "Foci"
+            "Foci",
+            "Tower Shields",
+            "Crest Shields",
+            "Targes"
           ],
           "text": "(24-30)% increased Runic Ward",
           "affix": "Prefix",
@@ -734,7 +787,14 @@
             "Bows",
             "Quarterstaves",
             "Crossbows",
-            "Talismans"
+            "Talismans",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "+(327-427) to Accuracy Rating / (5-8)% increased Attack Speed",
           "affix": "Prefix",
@@ -777,7 +837,14 @@
             "Bows",
             "Quarterstaves",
             "Crossbows",
-            "Talismans"
+            "Talismans",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "(15-20)% increased Physical Damage / +(7-10) to all Attributes",
           "affix": "Suffix",
@@ -823,7 +890,7 @@
           "classes": [
             "Crossbows"
           ],
-          "text": "+2 to maximum number of Summoned Ballista Totems",
+          "text": "+2 to Ballista Totem Limit",
           "affix": "Suffix",
           "requiredLevel": 52
         },
@@ -851,7 +918,14 @@
         {
           "classes": [
             "One Hand Maces",
-            "Two Hand Maces"
+            "Two Hand Maces",
+            "One Hand Swords",
+            "Two Hand Swords",
+            "One Hand Axes",
+            "Two Hand Axes",
+            "Daggers",
+            "Claws",
+            "Flails"
           ],
           "text": "(60-75)% chance for Skills to retain 40% of Glory on use",
           "affix": "Suffix",

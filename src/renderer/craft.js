@@ -1234,7 +1234,8 @@ function renderNormalCraft(r, head) {
       t('Or Orb of Alchemy: rare at once with 4 random modifiers (an Alchemy side omen: more prefixes or suffixes)')),
   ];
   const popular = (r.popular || []).map((c, i) => ({ name: `${c.text}${c.tier ? ` · T${c.tier}` : ''}`, pct: c.pct, rank: i + 1 }));
-  $('craft').innerHTML = head + `<div class="craft-sec plan-box"><div class="k">${esc(t('White base → magic'))}</div>
+  const fbNote = r.fallbackDemand ? `<div class="bwhat muted">${esc(t('Using built-in class priorities (poe.ninja builds API is closed)'))}</div>` : '';
+  $('craft').innerHTML = head + fbNote + `<div class="craft-sec plan-box"><div class="k">${esc(t('White base → magic'))}</div>
     ${warn}<div class="orb-opts">${rows}</div>${ilvlHintHtml(r.ilvlHint)}
     <ol class="plan">${steps.join('')}</ol></div>
     ${popular.length ? demandList('npop', t('Popular modifiers that can roll here'), popular) : ''}
@@ -1537,7 +1538,7 @@ function renderCraft(r) {
   const how = (list) => list.map(howLine).join('');
   // On top, brief for beginners: slots on the item, "sell or craft", step-by-step plan with costs.
   // Everything else (all methods, mod options) is collapsed below.
-  const top = [slotsHtml(r) + (state.item.rarity === 'Magic' ? ilvlHintHtml(r.ilvlHint) : '')];
+  const top = [slotsHtml(r) + (r.fallbackDemand ? `<div class="bwhat muted">${esc(t('Using built-in class priorities (poe.ninja builds API is closed)'))}</div>` : '') + (state.item.rarity === 'Magic' ? ilvlHintHtml(r.ilvlHint) : '')];
   const inSession = craftSession && sessionMatches();
   if (inSession) top.unshift(sessionHtml(r));
   if (r.goal && r.goal.plan && r.goal.plan.length) {
@@ -1593,7 +1594,7 @@ function renderCraft(r) {
   if (chanceNote) parts.push(chanceNote); // there were no tables with odds, but the plan has odds: the line goes at the end
   if (r.gamble && r.goal && r.goal.plan && r.goal.plan.length) parts.push(gambleHtml(r.gamble)); // at the end, after all the safe methods
   // Sources are reference, not a decision: an icon with a tooltip.
-  parts.push(`<div class="craft-foot"><b>${esc(t('Beta'))}</b> · ${esc(t('Odds are estimates — check expensive steps yourself'))}<span class="ages-i" title="${esc(t(r.chanceMeta ? 'Mod pool: game files (RePoE).' : "Mod pool: game files (RePoE). Roll chances aren't shown — PoE 2 files have no modifier weights."))} ${esc(t('Demand: builds on poe.ninja. Prices: poe.ninja and the trade site.'))}">ⓘ ${esc(t('Sources'))}</span></div>`);
+  parts.push(`<div class="craft-foot"><b>${esc(t('Beta'))}</b> · ${esc(t('Odds are estimates — check expensive steps yourself'))}<span class="ages-i" title="${esc(t(r.chanceMeta ? 'Mod pool: game files (RePoE).' : "Mod pool: game files (RePoE). Roll chances aren't shown — PoE 2 files have no modifier weights."))} ${esc(t(r.fallbackDemand ? 'Demand: built-in class priorities (poe.ninja builds API is closed). Prices: poe.ninja and the trade site.' : 'Demand: builds on poe.ninja. Prices: poe.ninja and the trade site.'))}">ⓘ ${esc(t('Sources'))}</span></div>`);
   // Wide window: plan on the left, all methods on the right (expanded).
   $('craft').innerHTML = head + `<div class="craft-cols"><div class="craft-l">${top.join('')}</div>`
     + `<details class="more-ways"${wide ? ' open' : ''}><summary>${t('All methods and modifier options')}</summary>${parts.join('')}</details></div>`;

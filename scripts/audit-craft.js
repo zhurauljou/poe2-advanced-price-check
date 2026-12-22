@@ -28,12 +28,12 @@ let seed = Number(process.argv[3] || 1);
 const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 
-const CLASSES = ['Body Armours', 'Helmets', 'Gloves', 'Boots', 'Shields', 'Bucklers', 'Foci', 'Quivers', 'Rings', 'Amulets', 'Belts',
-  'Wands', 'Staves', 'Sceptres', 'Quarterstaves', 'Bows', 'Crossbows', 'Spears', 'One Hand Maces', 'Two Hand Maces', 'Talismans'];
+const CLASSES = ['Body Armours', 'Helmets', 'Gloves', 'Boots', 'Tower Shields', 'Crest Shields', 'Targes', 'Bucklers', 'Foci', 'Quivers', 'Rings', 'Amulets', 'Belts',
+  'Wands', 'Staves', 'Sceptres', 'Quarterstaves', 'Bows', 'Crossbows', 'Spears', 'One Hand Maces', 'Two Hand Maces', 'One Hand Swords', 'Two Hand Swords', 'Talismans'];
 // item_class in RePoE — singular and its own names
-const CLASS_OF = { 'Body Armours': 'Body Armour', Helmets: 'Helmet', Gloves: 'Gloves', Boots: 'Boots', Shields: 'Shield', Bucklers: 'Buckler', Foci: 'Focus',
+const CLASS_OF = { 'Body Armours': 'Body Armour', Helmets: 'Helmet', Gloves: 'Gloves', Boots: 'Boots', 'Tower Shields': 'TowerShield', 'Crest Shields': 'CrestShield', Targes: 'Targe', Bucklers: 'Buckler', Foci: 'Focus',
   Quivers: 'Quiver', Rings: 'Ring', Amulets: 'Amulet', Belts: 'Belt', Wands: 'Wand', Staves: 'Staff', Sceptres: 'Sceptre', Quarterstaves: 'Warstaff',
-  Bows: 'Bow', Crossbows: 'Crossbow', Spears: 'Spear', 'One Hand Maces': 'One Hand Mace', 'Two Hand Maces': 'Two Hand Mace', Talismans: 'Talisman' };
+  Bows: 'Bow', Crossbows: 'Crossbow', Spears: 'Spear', 'One Hand Maces': 'One Hand Mace', 'Two Hand Maces': 'Two Hand Mace', 'One Hand Swords': 'One Hand Sword', 'Two Hand Swords': 'Two Hand Sword', Talismans: 'Talisman' };
 const tpl = (t) => clean(t).replace(/\((-?[\d.]+)-(-?[\d.]+)\)/g, '#').replace(/-?\d+(?:\.\d+)?/g, '#').replace(/\+#/g, '#').toLowerCase().split('\n').join(' / ');
 const NO_SPELL = /^no_\w+_spell_mods$/; // not applied in the game (see craft.js loadData)
 const canRoll = (m, tags0) => { const tags = tags0.filter((t) => !NO_SPELL.test(t)); for (const sw of m.spawn_weights || []) if (tags.includes(sw.tag)) return sw.weight > 0; return false; };
@@ -57,9 +57,9 @@ const rollText = (t) => clean(t).replace(/\((-?[\d.]+)-(-?[\d.]+)\)/g, (s, a, b)
   for (const cls of CLASSES) {
     const bases = Object.values(basesRaw).filter((b) => b.release_state === 'released' && b.domain === 'item' && b.name && (CLASS_OF[cls] || cls.replace(/s$/, '')) === b.item_class);
     if (!bases.length) { flag('нет баз класса', cls); continue; }
-    let demand;
-    try { demand = await nb.categoryDemand({ itemClass: cls, rarity: 'Rare', limit: 80, minLevel: 90 }, fb); } catch (e) { flag('спрос не загружен', `${cls}: ${e.message}`); continue; }
-    const want = new Map(demand.mods.map((m) => [m.name.toLowerCase().replace(/\+#/g, '#'), m.pct]));
+    let demand = null;
+    try { demand = await nb.categoryDemand({ itemClass: cls, rarity: 'Rare', limit: 80, minLevel: 90 }, fb); } catch (e) { if (e.code !== 'BUILDS_CLOSED') flag('спрос не загружен', `${cls}: ${e.message}`); }
+    const want = new Map((demand ? demand.mods : []).map((m) => [m.name.toLowerCase().replace(/\+#/g, '#'), m.pct]));
     for (let k = 0; k < N; k++) {
       const base = pick(bases);
       const tags = base.tags || [];
@@ -88,7 +88,7 @@ const rollText = (t) => clean(t).replace(/\((-?[\d.]+)-(-?[\d.]+)\)/g, (s, a, b)
       items++;
       const item = parseItem(text);
       let r;
-      try { r = await craft.advise(item, demand.mods, cached); } catch (e) { flag('исключение в craft.advise', `${cls} ${base.name}: ${e.message}`); continue; }
+      try { r = await craft.advise(item, demand ? demand.mods : null, cached); } catch (e) { flag('исключение в craft.advise', `${cls} ${base.name}: ${e.message}`); continue; }
       if (r.note) continue;
       // 1. every item mod is recognised, and recognised CORRECTLY (identical affix names)
       for (const [i, a] of (item.affixes || []).entries()) {
