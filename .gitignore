@@ -20,3 +20,4 @@ scripts/dashboard-server.js
 scripts/dashboard.html
 scripts/build-exalt-weights.js
 scripts/mod-match.js
+src-tauri/target/

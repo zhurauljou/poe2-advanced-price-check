@@ -4,7 +4,7 @@ const js = require('@eslint/js');
 const globals = require('globals');
 
 module.exports = [
-  { ignores: ['node_modules/**', 'dist/**', 'out/**', 'PoE 2 Price Checker/**', 'test/fixtures/**'] },
+  { ignores: ['node_modules/**', 'dist/**', 'out/**', 'PoE 2 Price Checker/**', 'test/fixtures/**', 'src-tauri/target/**'] },
   js.configs.recommended,
   {
     files: ['src/main/**/*.js', 'scripts/**/*.js', 'test/**/*.js', 'eslint.config.js'],
