@@ -27,25 +27,99 @@ function rollInfo(m) {
 // Which sums are expanded (reset on a new item).
 const openSums = new Set();
 
+function isFrac(v) {
+  return v != null && Number.isFinite(v) && Math.abs(v - Math.round(v)) > 1e-6;
+}
+
+function sliderBounds(m) {
+  if (!m || m.option || !m.statId || (m.value == null && !m.range)) {
+    return { lo: 0, hi: 0, step: 1, hasSlider: false, exactInputs: false };
+  }
+  if (!m.range && m.min != null && m.max != null && m.min === m.max) {
+    return { lo: m.min, hi: m.max, step: 1, hasSlider: false, exactInputs: true };
+  }
+  let lo;
+  let hi;
+  if (m.range && Number.isFinite(m.range.lo) && Number.isFinite(m.range.hi)) {
+    if (m.range.hi <= m.range.lo) {
+      return { lo: 0, hi: 0, step: 1, hasSlider: false, exactInputs: false };
+    }
+    lo = m.range.lo;
+    hi = m.range.hi;
+  } else if (m.value != null && Number.isFinite(m.value)) {
+    if (m.value === 1 && !m.text.includes('%') && !m.text.includes('+')) {
+      return { lo: 0, hi: 0, step: 1, hasSlider: false, exactInputs: false };
+    }
+    if (m.value === 0) {
+      lo = 0;
+      hi = 10;
+    } else if (m.value > 0) {
+      lo = Math.floor(m.value * 0.5);
+      hi = Math.ceil(m.value * 1.25);
+    } else {
+      lo = Math.floor(m.value * 1.25);
+      hi = Math.ceil(m.value * 0.5);
+    }
+  } else {
+    return { lo: 0, hi: 0, step: 1, hasSlider: false, exactInputs: false };
+  }
+  for (const v of [m.value, m.min, m.max]) {
+    if (v != null && Number.isFinite(v)) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+  }
+  if (hi <= lo) hi = lo + 1;
+  const step = isFrac(m.value) || isFrac(m.range && m.range.lo) || isFrac(m.range && m.range.hi) || isFrac(m.min) || isFrac(m.max) ? 0.1 : 1;
+  return { lo, hi, step, hasSlider: true, exactInputs: false };
+}
+
+function syncSlider(row, m) {
+  if (!row || !m) return;
+  const sl = row.querySelector('.rslider');
+  if (!sl) return;
+  const lo = Number(sl.dataset.lo);
+  const hi = Number(sl.dataset.hi);
+  const span = hi - lo || 1;
+  const pct = (v) => `${Math.max(0, Math.min(100, ((v - lo) / span) * 100)).toFixed(2)}%`;
+  const curLo = m.min == null ? lo : Number(m.min);
+  const curHi = m.max == null ? hi : Number(m.max);
+  sl.style.setProperty('--lo', pct(curLo));
+  sl.style.setProperty('--hi', pct(curHi));
+  if (m.value != null && Number.isFinite(m.value)) {
+    sl.style.setProperty('--roll', pct(m.value));
+  }
+  const tLo = sl.querySelector('.rs-thumb.lo');
+  const tHi = sl.querySelector('.rs-thumb.hi');
+  if (tLo) tLo.classList.toggle('empty', m.min == null);
+  if (tHi) tHi.classList.toggle('empty', m.max == null);
+  const inMin = row.querySelector('input[data-k="min"]');
+  const inMax = row.querySelector('input[data-k="max"]');
+  if (inMin) inMin.classList.toggle('empty', m.min == null);
+  if (inMax) inMax.classList.toggle('empty', m.max == null);
+}
+
+function updateFilterCount() {
+  const el = $('filterCount');
+  if (!el || !state || !state.filters) return;
+  const modsOn = (state.filters.mods || []).filter((m) => m.statId && m.enabled && !m.inSum).length;
+  const exclOn = (state.filters.exclude || []).filter((x) => x.enabled).length;
+  const total = modsOn + exclOn;
+  el.textContent = window.i18n.getLang() === 'ru' ? `${total} вкл` : `${total} on`;
+}
+
 function modRow(m, i) {
   if (!m.statId) {
     return `<div class="mod nomatch" title="${t('This modifier has no trade site filter')}">
-      <label><span class="imp"></span><span class="tcol">?</span><span class="txt">${esc(m.text)}</span></label></div>`;
+      <div class="mod-top"><label><span class="imp"></span><span class="tcol">?</span><span class="txt">${esc(m.text)}</span></label></div></div>`;
   }
   const tier = m.tag === 'pseudo' ? `<span class="tcol sigma" title="${t('Total from all modifiers')}">Σ</span>`
     : `<span class="tcol">${m.tier ? `<span class="tag tier${m.tier <= 2 ? ' top' : ''}">T${m.tier}</span>` : ''}</span>`;
-  // Identical mods — each on its own row, the filter is shared: trade searches by the sum.
-  // Demand from poe.ninja: a widely used mod is a reason to enable it, even if the tier is weak. On the row only 🔥 for
-  // most builds (60%+); the number is in the tooltip — «85.1% builds» on every row pulled the eye off the mod itself.
   const demand = m.demand >= 30 ? t('{pct}% of level {lvl}+ builds wearing this item class have this modifier (poe.ninja)', { pct: fmt(m.demand), lvl: demandLevel }) : '';
   const title = m.parts ? m.parts.map((p) => `${p.text}${p.tier ? ` (T${p.tier})` : ''}`).join('\n') : demand;
   const from = title ? ` title="${esc(title)}"` : '';
   const fire = m.demand >= 60 ? `<span class="dem hot" title="${esc(demand)}">🔥</span>` : '';
   const text = m.tag === 'pseudo' ? m.text.replace(/^Σ /, '') : m.text;
-  // The kind (fractured, crafted…) as a quiet word in its colour, glued to the mod's last word: alone it wrapped onto a
-  // line of its own.
-  // A rare's fractured mod is searched in any form; the word itself switches to «only fractured» (🔒) — for a base sold for
-  // further crafting, where the locked mod is what is paid for.
   const lock = m.tag === 'fractured' && state.item.rarity !== 'Unique';
   const kind = m.tag !== 'explicit' && m.tag !== 'pseudo'
     ? ` <span class="kind ${esc(m.tag)}${lock ? ` lockable${m.fracturedOnly ? ' on' : ''}" data-lock="1" title="${esc(t(m.fracturedOnly
@@ -53,12 +127,30 @@ function modRow(m, i) {
       : 'Searched in any form. Click: only items where this modifier is fractured too (a base sold for further crafting)'))}` : ''}">${lock && m.fracturedOnly ? '🔒 ' : ''}${esc(t(m.tag))}</span>` : '';
   const cut = text.search(/\S+\s*$/);
   const body = kind && cut > 0 ? `${esc(text.slice(0, cut))}<span class="glue">${esc(text.slice(cut))}${kind}</span>` : esc(text) + kind;
-  // One fixed cell on the right (🔥 and the tier range) and fixed-width bounds: every row keeps the same grid.
+  const b = sliderBounds(m);
+  const hasRoll = b.hasSlider && m.value != null && Number.isFinite(m.value);
+  const rollTick = hasRoll
+    ? `<span class="rs-roll" title="${esc(`${t('Tier range · roll {n}%', { n: Math.round((m.roll != null ? m.roll : 0) * 100) })}`)}"></span>`
+    : '';
+  const rangePills = `<span class="range-in"><input type="number" class="min${m.min == null ? ' empty' : ''}" data-k="min" step="any" placeholder="${fmt(b.lo)}" value="${m.min == null ? '' : m.min}"><span class="dash">–</span><input type="number" class="max${m.max == null ? ' empty' : ''}" data-k="max" step="any" placeholder="${fmt(b.hi)}" title="${esc(t('Upper limit (optional): e.g. exactly +4, so +5 items do not count'))}" value="${m.max == null ? '' : m.max}"></span>`;
+  const ctrl = b.hasSlider
+    ? `<div class="mod-ctrl">
+        <div class="rslider" data-lo="${b.lo}" data-hi="${b.hi}" data-step="${b.step}" data-val="${m.value == null ? '' : m.value}">
+          <div class="rs-track"></div>
+          <div class="rs-fill"></div>
+          ${rollTick}
+          <span class="rs-thumb lo${m.min == null ? ' empty' : ''}" data-thumb="min" title="${esc(t('min'))}"></span>
+          <span class="rs-thumb hi${m.max == null ? ' empty' : ''}" data-thumb="max" title="${esc(t('Upper limit (optional): e.g. exactly +4, so +5 items do not count'))}"></span>
+        </div>
+        ${rangePills}
+      </div>`
+    : '';
+  const inlinePills = b.exactInputs ? rangePills : '';
   return `<div class="mod t-${esc(m.tag)}${m.enabled ? '' : ' off'}" data-i="${i}" title="${esc(t(m.enabled ? 'Click to search without this modifier' : 'Click to search with this modifier'))}">
-      <label><input type="checkbox" data-k="enabled"${m.enabled ? ' checked' : ''}>${meter(m) || '<span class="imp"></span>'}${tier}
+      <div class="mod-top"><label><input type="checkbox" data-k="enabled"${m.enabled ? ' checked' : ''}>${meter(m) || '<span class="imp"></span>'}${tier}
         <span class="txt"${from}>${body}${m.merged ? `<span class="sum-v"> = ${fmt(m.value)}</span>` : ''}${driveChip(i)}</span>
-        <span class="m-meta">${fire}${rollInfo(m)}</span></label>
-      ${m.option ? '<span class="range-in"></span>' : `<span class="range-in"><input type="number" data-k="min" step="any" placeholder="${t('min')}" value="${m.min == null ? '' : m.min}"><input type="number" class="max${m.max == null ? ' empty' : ''}" data-k="max" step="any" placeholder="${t('max')}" title="${esc(t('Upper limit (optional): e.g. exactly +4, so +5 items do not count'))}" value="${m.max == null ? '' : m.max}"></span>`}
+        <span class="m-meta">${fire}${inlinePills}</span></label></div>
+      ${ctrl}
     </div>`;
 }
 
@@ -89,6 +181,8 @@ function renderFilters() {
         <span class="txt">${esc(t('Without: {mod}', { mod: x.text }))} <span class="dem hot">🔥 ${esc(t('{pct}% builds', { pct: fmt(x.pct) }))}</span></span></label></div>`));
   if (f.hiddenFixed) rows.push(`<div class="muted small center">${esc(t('{n} fixed modifiers hidden — every copy has them', { n: f.hiddenFixed }))}</div>`);
   $('mods').innerHTML = rows.join('');
+  $('mods').querySelectorAll('.mod[data-i]').forEach((row) => syncSlider(row, f.mods[+row.dataset.i]));
+  updateFilterCount();
   // Defence/DPS, levels and sockets are picked right in the tooltip under the header — here, price currency and "online".
   $('misc').innerHTML = `
     <div class="seg" title="${t('Which currency listings to search')}">${CURRENCIES.map(([id, label]) =>

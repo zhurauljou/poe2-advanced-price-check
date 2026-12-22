@@ -50,8 +50,9 @@ window.pc.onItem((data) => {
   if (!state.exchange && !state.searchable) setStatus(t('No price data for this item'));
   else if (state.offline) setStatus(t('No connection to {host} — using saved data', { host: state.offline }), true);
   fit();
-  // Tabs only for items with a trade search; currency needs just one.
-  $('tabs').hidden = !state.searchable;
+  // Tabs only when at least 2 tabs are visible and the item has a trade search.
+  const visibleTabs = [...$('tabs').querySelectorAll('button')].filter((b) => !b.hidden).length;
+  $('tabs').hidden = !state.searchable || visibleTabs < 2;
   // The window is pinned only while a step-by-step crafting item is shown: check another and it hides as usual again
   // (the session stays: return to that item and it's pinned again).
   const inSession = !!(craftSession && sessionMatches());
@@ -155,6 +156,8 @@ $('mods').addEventListener('input', (e) => {
     const x = state.filters.exclude[+row.dataset.x];
     x.enabled = e.target.checked;
     row.classList.toggle('off', !x.enabled);
+    updateFilterCount();
+    fit();
     return;
   }
   const m = state.filters.mods[+row.dataset.i];
@@ -163,12 +166,98 @@ $('mods').addEventListener('input', (e) => {
     row.classList.toggle('off', !m.enabled);
     row.title = t(m.enabled ? 'Click to search without this modifier' : 'Click to search with this modifier');
     if (m.option) renderFilters(); // recompute "Match ≥ N of M"
+    else { updateFilterCount(); fit(); }
   } else if (e.target.dataset.k === 'min') {
     m.min = e.target.value === '' ? null : Number(e.target.value);
+    syncSlider(row, m);
   } else if (e.target.dataset.k === 'max') {
     m.max = e.target.value === '' ? null : Number(e.target.value);
-    e.target.classList.toggle('empty', m.max == null);
+    syncSlider(row, m);
   }
+});
+
+// ---- dual-thumb range slider drag & double-click reset ----
+let sliderDrag = null;
+function applySliderClientX(drag, clientX) {
+  const rect = drag.sl.getBoundingClientRect();
+  const lo = Number(drag.sl.dataset.lo);
+  const hi = Number(drag.sl.dataset.hi);
+  const step = Number(drag.sl.dataset.step) || 1;
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / (rect.width || 1)));
+  let raw = lo + ratio * (hi - lo);
+  raw = step < 1 ? Math.round(raw * 10) / 10 : Math.round(raw);
+  const m = drag.m;
+  if (drag.which === 'min') {
+    const cap = m.max != null ? m.max : hi;
+    m.min = Math.max(lo, Math.min(cap, raw));
+    const inMin = drag.row.querySelector('input[data-k="min"]');
+    if (inMin) inMin.value = String(m.min);
+  } else {
+    const floor = m.min != null ? m.min : lo;
+    m.max = Math.min(hi, Math.max(floor, raw));
+    const inMax = drag.row.querySelector('input[data-k="max"]');
+    if (inMax) inMax.value = String(m.max);
+  }
+  syncSlider(drag.row, m);
+  markDirty();
+}
+
+$('mods').addEventListener('pointerdown', (e) => {
+  const sl = e.target.closest('.rslider');
+  if (!sl || e.button !== 0) return;
+  const row = sl.closest('.mod');
+  if (!row || row.dataset.i == null) return;
+  const m = state.filters.mods[+row.dataset.i];
+  if (!m) return;
+  const thumb = e.target.closest('.rs-thumb');
+  let which = thumb ? thumb.dataset.thumb : null;
+  if (!which) {
+    const rect = sl.getBoundingClientRect();
+    const lo = Number(sl.dataset.lo);
+    const hi = Number(sl.dataset.hi);
+    const clickVal = lo + Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1))) * (hi - lo);
+    const curLo = m.min == null ? lo : m.min;
+    const curHi = m.max == null ? hi : m.max;
+    which = Math.abs(clickVal - curLo) <= Math.abs(clickVal - curHi) ? 'min' : 'max';
+  }
+  e.preventDefault();
+  sl.setPointerCapture(e.pointerId);
+  sliderDrag = { sl, row, m, which, pointerId: e.pointerId };
+  applySliderClientX(sliderDrag, e.clientX);
+});
+
+$('mods').addEventListener('pointermove', (e) => {
+  if (!sliderDrag || e.pointerId !== sliderDrag.pointerId) return;
+  applySliderClientX(sliderDrag, e.clientX);
+});
+
+$('mods').addEventListener('pointerup', (e) => {
+  if (!sliderDrag || e.pointerId !== sliderDrag.pointerId) return;
+  sliderDrag = null;
+});
+
+$('mods').addEventListener('pointercancel', () => {
+  sliderDrag = null;
+});
+
+$('mods').addEventListener('dblclick', (e) => {
+  const thumb = e.target.closest('.rs-thumb');
+  if (!thumb) return;
+  const row = thumb.closest('.mod');
+  if (!row || row.dataset.i == null) return;
+  const m = state.filters.mods[+row.dataset.i];
+  if (!m) return;
+  if (thumb.dataset.thumb === 'min') {
+    m.min = null;
+    const inMin = row.querySelector('input[data-k="min"]');
+    if (inMin) inMin.value = '';
+  } else {
+    m.max = null;
+    const inMax = row.querySelector('input[data-k="max"]');
+    if (inMax) inMax.value = '';
+  }
+  syncSlider(row, m);
+  markDirty();
 });
 
 // ref from a tooltip → filter object: 'p:2' = state.filters.props[2], 'm:ilvl' = state.filters.ilvl.

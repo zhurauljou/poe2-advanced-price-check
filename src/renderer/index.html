@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' https://web.poecdn.com data:; font-src 'self' data:; style-src 'self'; script-src 'self'">
+        content="default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' https://web.poecdn.com data:; font-src 'self' data:; style-src 'self'; script-src 'self'">
   <title>PoE 2 Price Checker</title>
   <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="style.css">
@@ -34,7 +34,7 @@
     <nav id="tabs" class="tabs" hidden>
       <button data-tab="price" class="on"><span data-i18n="Price">Price</span></button>
       <button data-tab="demand" hidden><span data-i18n="Demand">Demand</span><span id="demandBadge" class="badge"></span></button>
-      <button data-tab="craft"><span data-i18n="Craft">Craft</span><span id="craftBadge" class="badge"></span><sup class="beta" data-i18n-title="Craft advice is in beta: modifier odds are estimates from samples we are still collecting, and unusual items can get a wrong plan. Check expensive steps yourself.">beta</sup></button>
+      <button data-tab="craft" hidden><span data-i18n="Craft">Craft</span><span id="craftBadge" class="badge"></span><sup class="beta" data-i18n-title="Craft advice is in beta: modifier odds are estimates from samples we are still collecting, and unusual items can get a wrong plan. Check expensive steps yourself.">beta</sup></button>
     </nav>
     <div id="tab-craft" class="tab" hidden>
       <section id="craft" class="builds"></section>
@@ -46,7 +46,7 @@
     <div id="tab-price" class="tab">
     <section id="hero" class="hero" hidden></section>
     <section id="filters" hidden>
-      <div class="sect"><span data-i18n="Search filters">Search filters</span></div>
+      <div class="sect f-sect"><span data-i18n="Search filters">Search filters</span><span id="filterCount" class="f-cnt"></span></div>
       <div id="mods"></div>
       <div id="misc" class="misc"></div>
       <button id="search">Search</button>
@@ -63,6 +63,7 @@
       <button id="open" class="link" hidden data-i18n="Trade site ↗">Trade site ↗</button>
     </span>
   </footer>
+  <script src="tauri-bridge.js"></script>
   <script src="../shared/i18n.js"></script>
   <script src="../shared/methods.js"></script>
   <script src="../shared/plancost.js"></script>
