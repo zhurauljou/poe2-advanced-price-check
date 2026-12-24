@@ -1,94 +1,8 @@
-use once_cell::sync::Lazy;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 const SEP: &str = "--------";
-
-static MOD_HEADER: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\{ (.*) \}$").unwrap());
-static RANGE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"([^\s(])\([^()\s]+-[^()\s]+\)").unwrap());
-static TEXT_PAREN_RANGE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(\S)\(([^()]*[A-Za-z][^()]*)?\)").unwrap());
-static TRAILING_TEXT_RANGE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\S\(([^()]*[A-Za-z][^()]*)\)$").unwrap());
-static TIER_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\((?:Tier|Rank): (\d+)\)").unwrap());
-static BOOST_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"— (\d+)% Increased$").unwrap());
-static QUOTED_NAME: Lazy<Regex> = Lazy::new(|| Regex::new(r#""([^"]+)""#).unwrap());
-static NUM_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d+(?:\.\d+)?").unwrap());
-static NUM_RANGE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(-?\d+(?:\.\d+)?)\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)").unwrap()
-});
-static TAGGED_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(.*) \((implicit|enchant|rune|crafted|fractured|desecrated)\)$").unwrap()
-});
-static PROPERTY_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[A-Za-z][A-Za-z '()]*: ").unwrap());
-static PAREN_LINE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\(.*\)$").unwrap());
-static FORGED_ALDUR: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^Forged by the \w+ of Aldur$").unwrap());
-static TABLET_USES: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)^(\d+) uses? remaining$").unwrap());
-
-static DEFENCE_PROP: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"^(Armour|Evasion Rating|Energy Shield|Spirit|Runic Ward): (\d+)").unwrap()
-});
-static DMG_PROP: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(Physical|Fire|Cold|Lightning|Chaos|Elemental) Damage: (.+)$").unwrap());
-static DMG_PAIR: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\d+)-(\d+)").unwrap());
-static APS_PROP: Lazy<Regex> = Lazy::new(|| Regex::new(r"^Attacks per Second: ([\d.]+)").unwrap());
-static CRIT_PROP: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^Critical Hit Chance: ([\d.]+)%").unwrap());
-static ILVL_PROP: Lazy<Regex> = Lazy::new(|| Regex::new(r"^Item Level: (\d+)").unwrap());
-static QUAL_PROP: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^Quality(?: \(([^)]*)\))?: \+?(\d+)%").unwrap());
-static STACK_PROP: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^Stack Size: ([\d,.\s]+)/([\d,.\s]+)").unwrap());
-static GEM_LVL_PROP: Lazy<Regex> = Lazy::new(|| Regex::new(r"^Level: (\d+)").unwrap());
-static MAP_NUM_PROP: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^([^:]+): \+?(-?\d+(?:\.\d+)?)%?").unwrap());
-static REQ_PROP: Lazy<Regex> = Lazy::new(|| Regex::new(r"^Requires: (.+)$").unwrap());
-static REQ_LVL: Lazy<Regex> = Lazy::new(|| Regex::new(r"Level (\d+)").unwrap());
-static REQ_TAG: Lazy<Regex> = Lazy::new(|| Regex::new(r" \((augmented|unmet)\)").unwrap());
-static SOCKETS_PROP: Lazy<Regex> = Lazy::new(|| Regex::new(r"^Sockets: (.+)$").unwrap());
-static KV_PROP: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([^:]+): (.+)$").unwrap());
-
-static NOT_MODS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
-    [
-        "Corrupted",
-        "Twice Corrupted",
-        "Mirrored",
-        "Unidentified",
-        "Fractured Item",
-        "Desecrated Item",
-        "Sanctified",
-    ]
-    .into_iter()
-    .collect()
-});
-
-static SKIP_PROPS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
-    ["Item Level", "Requires", "Stack Size", "Sockets", "Note"]
-        .into_iter()
-        .collect()
-});
-
-static MAP_PROPS: Lazy<Vec<(Regex, &'static str)>> = Lazy::new(|| {
-    vec![
-        (Regex::new(r"(?i)^Waystone Tier$").unwrap(), "map_tier"),
-        (Regex::new(r"(?i)Pack Size").unwrap(), "map_packsize"),
-        (Regex::new(r"(?i)^Item Rarity$").unwrap(), "map_iir"),
-        (Regex::new(r"(?i)Waystone Drop Chance").unwrap(), "map_bonus"),
-        (Regex::new(r"(?i)Revives").unwrap(), "map_revives"),
-        (
-            Regex::new(r"(?i)Magic Monsters|Monster Effectiveness").unwrap(),
-            "map_magic_monsters",
-        ),
-        (
-            Regex::new(r"(?i)Rare Monsters|Monster Rarity").unwrap(),
-            "map_rare_monsters",
-        ),
-    ]
-});
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,13 +84,214 @@ pub struct ParsedItem {
 }
 
 struct HeaderInfo {
-    tag: String,
+    tag: &'static str,
     tier: Option<u32>,
     boost: u32,
-    side: Option<String>,
+    side: Option<&'static str>,
     name: Option<String>,
     corruption: bool,
     affix_idx: Option<usize>,
+}
+
+#[inline]
+fn is_not_mod(s: &str) -> bool {
+    matches!(
+        s,
+        "Corrupted"
+            | "Twice Corrupted"
+            | "Mirrored"
+            | "Unidentified"
+            | "Fractured Item"
+            | "Desecrated Item"
+            | "Sanctified"
+    )
+}
+
+#[inline]
+fn is_skip_prop(s: &str) -> bool {
+    matches!(
+        s,
+        "Item Level" | "Requires" | "Stack Size" | "Sockets" | "Note"
+    )
+}
+
+#[inline]
+fn mod_header_inner(s: &str) -> Option<&str> {
+    s.strip_prefix("{ ")?.strip_suffix(" }")
+}
+
+#[inline]
+fn is_paren_line(s: &str) -> bool {
+    s.len() >= 2 && s.starts_with('(') && s.ends_with(')')
+}
+
+#[inline]
+fn is_property_line(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    for i in 1..bytes.len() {
+        let b = bytes[i];
+        if b == b':' {
+            return i + 1 < bytes.len() && bytes[i + 1] == b' ';
+        }
+        if !(b.is_ascii_alphabetic() || b == b' ' || b == b'\'' || b == b'(' || b == b')') {
+            return false;
+        }
+    }
+    false
+}
+
+#[inline]
+fn match_tag_suffix(s: &str) -> Option<(&str, &'static str)> {
+    if !s.ends_with(')') {
+        return None;
+    }
+    const TAGS: [(&str, &str); 6] = [
+        (" (implicit)", "implicit"),
+        (" (enchant)", "enchant"),
+        (" (rune)", "rune"),
+        (" (crafted)", "crafted"),
+        (" (fractured)", "fractured"),
+        (" (desecrated)", "desecrated"),
+    ];
+    for (suf, tag) in TAGS {
+        if let Some(head) = s.strip_suffix(suf) {
+            return Some((head, tag));
+        }
+    }
+    None
+}
+
+#[inline]
+fn is_forged_aldur(s: &str) -> bool {
+    let Some(mid) = s
+        .strip_prefix("Forged by the ")
+        .and_then(|r| r.strip_suffix(" of Aldur"))
+    else {
+        return false;
+    };
+    !mid.is_empty() && mid.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+#[inline]
+fn parse_tablet_uses(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 {
+        return None;
+    }
+    let rest = &s[i..];
+    if rest.eq_ignore_ascii_case(" use remaining") || rest.eq_ignore_ascii_case(" uses remaining") {
+        s[..i].parse::<f64>().ok()
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn scan_digits_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+fn scan_float_end(bytes: &[u8], from: usize) -> usize {
+    let mut i = scan_digits_end(bytes, from);
+    if i == from {
+        return from;
+    }
+    if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+        i = scan_digits_end(bytes, i + 1);
+    }
+    i
+}
+
+#[inline]
+fn scan_signed_float_end(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    if i < bytes.len() && bytes[i] == b'-' {
+        i += 1;
+    }
+    let end = scan_float_end(bytes, i);
+    if end == i {
+        from
+    } else {
+        end
+    }
+}
+
+#[inline]
+fn parse_leading_u32(s: &str) -> Option<u32> {
+    let end = scan_digits_end(s.as_bytes(), 0);
+    if end == 0 {
+        return None;
+    }
+    s[..end].parse().ok()
+}
+
+#[inline]
+fn parse_leading_f64(s: &str) -> Option<f64> {
+    let end = scan_float_end(s.as_bytes(), 0);
+    if end == 0 {
+        return None;
+    }
+    s[..end].parse().ok()
+}
+
+#[inline]
+fn parse_leading_signed_f64(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && bytes[i] == b'+' {
+        i += 1;
+    }
+    let end = scan_signed_float_end(bytes, i);
+    if end == i {
+        return None;
+    }
+    s[i..end].parse().ok()
+}
+
+#[inline]
+fn parse_tier_in_kind(kind: &str) -> Option<u32> {
+    if let Some(p) = kind.find("(Tier: ") {
+        let rest = &kind[p + 7..];
+        let end = scan_digits_end(rest.as_bytes(), 0);
+        if end > 0 && rest.as_bytes().get(end) == Some(&b')') {
+            return rest[..end].parse().ok();
+        }
+    }
+    if let Some(p) = kind.find("(Rank: ") {
+        let rest = &kind[p + 7..];
+        let end = scan_digits_end(rest.as_bytes(), 0);
+        if end > 0 && rest.as_bytes().get(end) == Some(&b')') {
+            return rest[..end].parse().ok();
+        }
+    }
+    None
+}
+
+#[inline]
+fn parse_boost(h: &str) -> u32 {
+    let Some(before_suf) = h.strip_suffix("% Increased") else {
+        return 0;
+    };
+    let Some(p) = before_suf.rfind("— ") else {
+        return 0;
+    };
+    let num = &before_suf[p + "— ".len()..];
+    if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+        num.parse().unwrap_or(0)
+    } else {
+        0
+    }
 }
 
 fn header_info(h: &str) -> HeaderInfo {
@@ -195,21 +310,25 @@ fn header_info(h: &str) -> HeaderInfo {
         "fractured"
     } else {
         "explicit"
-    }
-    .to_string();
-    let tier = TIER_RE.captures(kind).and_then(|c| c[1].parse().ok());
-    let boost = BOOST_RE
-        .captures(h)
-        .and_then(|c| c[1].parse().ok())
-        .unwrap_or(0);
+    };
+    let tier = parse_tier_in_kind(kind);
+    let boost = parse_boost(h);
     let side = if kind.contains("Prefix") {
-        Some("prefix".to_string())
+        Some("prefix")
     } else if kind.contains("Suffix") {
-        Some("suffix".to_string())
+        Some("suffix")
     } else {
         None
     };
-    let name = QUOTED_NAME.captures(kind).map(|c| c[1].to_string());
+    let name = kind.find('"').and_then(|start| {
+        let rest = &kind[start + 1..];
+        let end = rest.find('"')?;
+        if end == 0 {
+            None
+        } else {
+            Some(rest[..end].to_string())
+        }
+    });
     let corruption = kind.starts_with("Corruption");
     HeaderInfo {
         tag,
@@ -222,76 +341,420 @@ fn header_info(h: &str) -> HeaderInfo {
     }
 }
 
-fn boost_line(line: &str, pct: u32) -> String {
-    if pct == 0 {
-        return line.to_string();
+/// Exact non-regex equivalent of `RANGE.replace_all(raw, "$1")` where
+/// `RANGE = r"([^\s(])\([^()\s]+-[^()\s]+\)"`.
+fn strip_value_ranges(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('(') {
+        return Cow::Borrowed(raw);
     }
-    let k = 1.0 + pct as f64 / 100.0;
-    NUM_RE
-        .replace_all(line, |caps: &regex::Captures| {
-            let n = &caps[0];
-            let v = n.parse::<f64>().unwrap_or(0.0) * k;
-            if n.contains('.') {
-                let s = (v * 100.0).floor() / 100.0;
-                format!("{s}")
-            } else {
-                format!("{}", v.floor() as i64)
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'(' && i > last_copied {
+            let prev_char_start = raw[..i]
+                .char_indices()
+                .next_back()
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            let prev_ch = raw[prev_char_start..i].chars().next().unwrap();
+            if !prev_ch.is_whitespace() && prev_ch != '(' {
+                let mut j = i + 1;
+                let mut ok = true;
+                let mut has_split = false;
+                while j < n {
+                    let b = bytes[j];
+                    if b == b')' {
+                        break;
+                    }
+                    if b == b'(' {
+                        ok = false;
+                        break;
+                    }
+                    if b < 128 {
+                        if (b as char).is_whitespace() {
+                            ok = false;
+                            break;
+                        }
+                        if b == b'-' && j > i + 1 {
+                            has_split = true;
+                        }
+                        j += 1;
+                    } else {
+                        let ch = raw[j..].chars().next().unwrap();
+                        if ch.is_whitespace() {
+                            ok = false;
+                            break;
+                        }
+                        j += ch.len_utf8();
+                    }
+                }
+                // Check there is a '-' strictly inside `inner` (not only at start/end),
+                // matching `[^()\s]+-[^()\s]+` including negative ranges like `-20--5`.
+                let valid_dash = if ok && has_split && j < n && bytes[j] == b')' {
+                    let inner = &raw[i + 1..j];
+                    let first_c = inner.chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+                    let last_c = inner.chars().next_back().map(|c| c.len_utf8()).unwrap_or(0);
+                    inner.len() > first_c + last_c
+                        && inner[first_c..inner.len() - last_c].contains('-')
+                } else {
+                    false
+                };
+                if valid_dash {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(n));
+                    buf.push_str(&raw[last_copied..i]);
+                    last_copied = j + 1;
+                    i = j + 1;
+                    continue;
+                }
             }
-        })
-        .into_owned()
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&raw[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(raw),
+    }
 }
 
-fn tier_range(raw: &str, pct: u32) -> Option<TierRange> {
-    let rs: Vec<(f64, f64)> = NUM_RANGE_RE
-        .captures_iter(raw)
-        .filter_map(|c| Some((c[2].parse().ok()?, c[3].parse().ok()?)))
-        .collect();
-    if rs.is_empty() {
+/// Exact non-regex equivalent of `TEXT_PAREN_RANGE.replace_all(s, "$1")` where
+/// `TEXT_PAREN_RANGE = r"(\S)\(([^()]*[A-Za-z][^()]*)?\)"`.
+fn strip_text_paren_ranges(s: &str) -> Cow<'_, str> {
+    if !s.contains('(') {
+        return Cow::Borrowed(s);
+    }
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'(' && i > last_copied {
+            let prev_char_start = s[..i]
+                .char_indices()
+                .next_back()
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            let prev_ch = s[prev_char_start..i].chars().next().unwrap();
+            if !prev_ch.is_whitespace() {
+                let mut j = i + 1;
+                let mut ok = true;
+                let mut has_alpha = false;
+                while j < n {
+                    let b = bytes[j];
+                    if b == b')' {
+                        break;
+                    }
+                    if b == b'(' {
+                        ok = false;
+                        break;
+                    }
+                    if b.is_ascii_alphabetic() {
+                        has_alpha = true;
+                    }
+                    j += 1;
+                }
+                if ok && j < n && bytes[j] == b')' && (has_alpha || j == i + 1) {
+                    let buf = out.get_or_insert_with(|| String::with_capacity(n));
+                    buf.push_str(&s[last_copied..i]);
+                    last_copied = j + 1;
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&s[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(s),
+    }
+}
+
+/// Exact non-regex equivalent of `TRAILING_TEXT_RANGE.captures(&raw_no_unscal)`.
+fn trailing_text_range(raw: &str) -> Option<String> {
+    let cleaned: Cow<'_, str> = if raw.contains(" — Unscalable Value") {
+        Cow::Owned(raw.replace(" — Unscalable Value", ""))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    let s = cleaned.as_ref();
+    if !s.ends_with(')') {
         return None;
     }
+    let body = &s[..s.len() - 1];
+    let open = body.rfind('(')?;
+    let inner = &body[open + 1..];
+    if inner.contains(')') {
+        return None;
+    }
+    let prev_ch = body[..open].chars().next_back()?;
+    if prev_ch.is_whitespace() {
+        return None;
+    }
+    if inner.bytes().any(|b| b.is_ascii_alphabetic()) {
+        Some(inner.to_string())
+    } else {
+        None
+    }
+}
+
+fn boost_line(line: &str, pct: u32) -> Cow<'_, str> {
+    if pct == 0 {
+        return Cow::Borrowed(line);
+    }
     let k = 1.0 + pct as f64 / 100.0;
-    let scale = |n: f64| {
-        if n.fract() == 0.0 {
-            (n * k).floor()
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let end = scan_float_end(bytes, i);
+            let num_s = &line[i..end];
+            let v = num_s.parse::<f64>().unwrap_or(0.0) * k;
+            let buf = out.get_or_insert_with(|| String::with_capacity(n + 8));
+            buf.push_str(&line[last..i]);
+            if num_s.as_bytes().contains(&b'.') {
+                let s = (v * 100.0).floor() / 100.0;
+                use std::fmt::Write;
+                let _ = write!(buf, "{s}");
+            } else {
+                use std::fmt::Write;
+                let _ = write!(buf, "{}", v.floor() as i64);
+            }
+            last = end;
+            i = end;
         } else {
-            (n * k * 100.0).floor() / 100.0
+            i += 1;
+        }
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&line[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(line),
+    }
+}
+
+/// Exact non-regex equivalent of `NUM_RANGE_RE` matching
+/// `(-?\d+(?:\.\d+)?)\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)`.
+fn tier_range(raw: &str, pct: u32) -> Option<TierRange> {
+    if !raw.contains('(') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let k = 1.0 + pct as f64 / 100.0;
+    let scale = |v: f64| {
+        if v.fract() == 0.0 {
+            (v * k).floor()
+        } else {
+            (v * k * 100.0).floor() / 100.0
         }
     };
-    let len = rs.len() as f64;
-    let lo = rs.iter().map(|r| scale(r.0)).sum::<f64>() / len;
-    let hi = rs.iter().map(|r| scale(r.1)).sum::<f64>() / len;
-    Some(TierRange { lo, hi })
+    let mut lo_sum = 0.0_f64;
+    let mut hi_sum = 0.0_f64;
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'(' && i > 0 {
+            let p_end = scan_signed_float_end(bytes, i + 1);
+            if p_end > i + 1 && p_end < n && bytes[p_end] == b'-' {
+                let hi_start = p_end + 1;
+                let hi_end = scan_signed_float_end(bytes, hi_start);
+                if hi_end > hi_start && hi_end < n && bytes[hi_end] == b')' {
+                    // Verify there is a valid (-?\d+(?:\.\d+)?) ending right at `i`.
+                    let mut left = i;
+                    if left > 0 && bytes[left - 1].is_ascii_digit() {
+                        while left > 0 && bytes[left - 1].is_ascii_digit() {
+                            left -= 1;
+                        }
+                        if left > 1 && bytes[left - 1] == b'.' && bytes[left - 2].is_ascii_digit() {
+                            left -= 2;
+                            while left > 0 && bytes[left - 1].is_ascii_digit() {
+                                left -= 1;
+                            }
+                        }
+                        if let (Ok(lo), Ok(hi)) = (
+                            raw[i + 1..p_end].parse::<f64>(),
+                            raw[hi_start..hi_end].parse::<f64>(),
+                        ) {
+                            lo_sum += scale(lo);
+                            hi_sum += scale(hi);
+                            count += 1;
+                            i = hi_end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    let len = count as f64;
+    Some(TierRange {
+        lo: lo_sum / len,
+        hi: hi_sum / len,
+    })
+}
+
+fn parse_dmg_pairs(val: &str) -> f64 {
+    let bytes = val.as_bytes();
+    let n = bytes.len();
+    let mut sum = 0.0_f64;
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let a_end = scan_digits_end(bytes, i);
+            if a_end < n && bytes[a_end] == b'-' && a_end + 1 < n && bytes[a_end + 1].is_ascii_digit()
+            {
+                let b_end = scan_digits_end(bytes, a_end + 1);
+                if let (Ok(a), Ok(b)) = (
+                    val[i..a_end].parse::<f64>(),
+                    val[a_end + 1..b_end].parse::<f64>(),
+                ) {
+                    sum += (a + b) / 2.0;
+                }
+                i = b_end;
+                continue;
+            }
+            i = a_end;
+        } else {
+            i += 1;
+        }
+    }
+    sum
 }
 
 fn parse_num(s: &str) -> f64 {
-    s.chars()
-        .filter(|c| !matches!(c, ',' | ' ' | '\u{a0}'))
-        .collect::<String>()
-        .parse()
-        .unwrap_or(0.0)
+    let mut buf = String::with_capacity(s.len());
+    for c in s.chars() {
+        if !matches!(c, ',' | ' ' | '\u{a0}') {
+            buf.push(c);
+        }
+    }
+    buf.parse().unwrap_or(0.0)
+}
+
+fn parse_stack_info(v: &str) -> Option<StackInfo> {
+    let is_stack_char = |c: char| c.is_ascii_digit() || matches!(c, ',' | '.' | ' ' | '\u{a0}' | '\t');
+    let (a, b) = v.split_once('/')?;
+    let a_end = a
+        .char_indices()
+        .find(|&(_, c)| !is_stack_char(c))
+        .map(|(i, _)| i)
+        .unwrap_or(a.len());
+    let b_end = b
+        .char_indices()
+        .find(|&(_, c)| !is_stack_char(c))
+        .map(|(i, _)| i)
+        .unwrap_or(b.len());
+    if a_end == 0 || b_end == 0 {
+        return None;
+    }
+    Some(StackInfo {
+        size: parse_num(&a[..a_end]),
+        max: parse_num(&b[..b_end]),
+    })
+}
+
+fn parse_quality(l: &str) -> Option<(Option<String>, u32)> {
+    let rest = l.strip_prefix("Quality")?;
+    let (kind, after_colon) = if let Some(r) = rest.strip_prefix(" (") {
+        let close = r.find("): ")?;
+        let k = &r[..close];
+        if k.contains(')') {
+            return None;
+        }
+        (Some(k.to_string()), &r[close + 3..])
+    } else {
+        (None, rest.strip_prefix(": ")?)
+    };
+    let num_s = after_colon.strip_prefix('+').unwrap_or(after_colon);
+    let end = scan_digits_end(num_s.as_bytes(), 0);
+    if end == 0 || num_s.as_bytes().get(end) != Some(&b'%') {
+        return None;
+    }
+    let val = num_s[..end].parse::<u32>().ok()?;
+    Some((kind, val))
+}
+
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn map_prop_key(label: &str) -> Option<&'static str> {
+    if label.eq_ignore_ascii_case("Waystone Tier") {
+        Some("map_tier")
+    } else if contains_ascii_ci(label, "Pack Size") {
+        Some("map_packsize")
+    } else if label.eq_ignore_ascii_case("Item Rarity") {
+        Some("map_iir")
+    } else if contains_ascii_ci(label, "Waystone Drop Chance") {
+        Some("map_bonus")
+    } else if contains_ascii_ci(label, "Revives") {
+        Some("map_revives")
+    } else if contains_ascii_ci(label, "Magic Monsters")
+        || contains_ascii_ci(label, "Monster Effectiveness")
+    {
+        Some("map_magic_monsters")
+    } else if contains_ascii_ci(label, "Rare Monsters")
+        || contains_ascii_ci(label, "Monster Rarity")
+    {
+        Some("map_rare_monsters")
+    } else {
+        None
+    }
 }
 
 pub fn parse_item(text: &str) -> Option<ParsedItem> {
     if text.trim().is_empty() {
         return None;
     }
-    let lines: Vec<&str> = text
-        .split('\n')
-        .map(|l| l.trim_end_matches('\r').trim())
-        .collect();
-    let first_non_empty = lines.iter().copied().find(|l| !l.is_empty())?;
-    if !first_non_empty.starts_with("Item Class:") {
-        return None;
-    }
 
-    let mut sections: Vec<Vec<&str>> = Vec::new();
-    let mut cur: Vec<&str> = Vec::new();
-    for l in &lines {
-        if *l == SEP {
+    // Single pass: trim lines, split sections, and track `unidentified` / `advanced`.
+    let mut sections: Vec<Vec<&str>> = Vec::with_capacity(8);
+    let mut cur: Vec<&str> = Vec::with_capacity(8);
+    let mut unidentified = false;
+    let mut advanced = false;
+    for raw in text.split('\n') {
+        let l = raw.trim_end_matches('\r').trim();
+        if l.is_empty() {
+            continue;
+        }
+        if l == SEP {
             if !cur.is_empty() {
                 sections.push(std::mem::take(&mut cur));
             }
-        } else if !l.is_empty() {
+        } else {
+            if l == "Unidentified" {
+                unidentified = true;
+            } else if !advanced && mod_header_inner(l).is_some() {
+                advanced = true;
+            }
             cur.push(l);
         }
     }
@@ -303,102 +766,171 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
     }
 
     let head = &sections[0];
-    let item_class = head[0]["Item Class:".len()..].trim().to_string();
+    let first_line = head[0];
+    if !first_line.starts_with("Item Class:") {
+        return None;
+    }
+    let item_class = first_line["Item Class:".len()..].trim().to_string();
     let rarity = head
         .iter()
-        .find(|l| l.starts_with("Rarity:"))
-        .map(|l| l["Rarity:".len()..].trim().to_string())
+        .find_map(|l| l.strip_prefix("Rarity:").map(|r| r.trim().to_string()))
         .unwrap_or_default();
 
     let mut item = ParsedItem {
         item_class,
         rarity,
-        unidentified: lines.iter().any(|l| *l == "Unidentified"),
+        unidentified,
+        advanced,
         ..Default::default()
     };
 
-    let names: Vec<&str> = head
-        .iter()
-        .copied()
-        .filter(|l| !l.starts_with("Item Class:") && !l.starts_with("Rarity:"))
-        .collect();
-    if (item.rarity == "Rare" || item.rarity == "Unique") && names.len() >= 2 {
-        item.name = names[0].to_string();
-        item.base_type = names[1].to_string();
+    let mut name0: Option<&str> = None;
+    let mut name1: Option<&str> = None;
+    let mut name_last: Option<&str> = None;
+    let mut name_count = 0usize;
+    for &l in head {
+        if !l.starts_with("Item Class:") && !l.starts_with("Rarity:") {
+            if name_count == 0 {
+                name0 = Some(l);
+            } else if name_count == 1 {
+                name1 = Some(l);
+            }
+            name_last = Some(l);
+            name_count += 1;
+        }
+    }
+    if (item.rarity == "Rare" || item.rarity == "Unique") && name_count >= 2 {
+        item.name = name0.unwrap_or("").to_string();
+        item.base_type = name1.unwrap_or("").to_string();
     } else {
-        item.name = names.first().copied().unwrap_or("").to_string();
-        let last = names.last().copied().unwrap_or("");
+        item.name = name0.unwrap_or("").to_string();
+        let last = name_last.unwrap_or("");
         item.base_type = last.strip_prefix("Superior ").unwrap_or(last).to_string();
     }
 
-    let mut dmg: HashMap<&str, f64> = HashMap::new();
+    let mut dmg_phys = 0.0_f64;
+    let mut dmg_fire = 0.0_f64;
+    let mut dmg_cold = 0.0_f64;
+    let mut dmg_light = 0.0_f64;
+    let mut dmg_chaos = 0.0_f64;
+    let mut dmg_ele = 0.0_f64;
     let mut aps: Option<f64> = None;
-    for sec in &sections[1..] {
+
+    let body_secs = &sections[1..];
+    let mut all_props_flags: Vec<bool> = Vec::with_capacity(body_secs.len());
+
+    // Combined pass over sections[1..] for numeric props, flags, requires, sockets, and ItemProp entries.
+    for sec in body_secs {
+        let is_all_props = sec
+            .iter()
+            .all(|l| is_property_line(l) && match_tag_suffix(l).is_none());
+        all_props_flags.push(is_all_props);
+
         for &l in sec {
-            if let Some(m) = DEFENCE_PROP.captures(l) {
-                let key = match &m[1] {
-                    "Armour" => "ar",
-                    "Evasion Rating" => "ev",
-                    "Energy Shield" => "es",
-                    "Spirit" => "spirit",
-                    "Runic Ward" => "ward",
-                    _ => continue,
-                };
-                if let Ok(v) = m[2].parse::<f64>() {
-                    item.props.insert(key.to_string(), v);
-                }
-            } else if let Some(m) = DMG_PROP.captures(l) {
-                let sum: f64 = DMG_PAIR
-                    .captures_iter(&m[2])
-                    .filter_map(|p| {
-                        let a: f64 = p[1].parse().ok()?;
-                        let b: f64 = p[2].parse().ok()?;
-                        Some((a + b) / 2.0)
-                    })
-                    .sum();
-                let k = match &m[1] {
-                    "Physical" => "Physical",
-                    "Fire" => "Fire",
-                    "Cold" => "Cold",
-                    "Lightning" => "Lightning",
-                    "Chaos" => "Chaos",
-                    "Elemental" => "Elemental",
-                    _ => continue,
-                };
-                *dmg.entry(k).or_insert(0.0) += sum;
-            } else if let Some(m) = APS_PROP.captures(l) {
-                aps = m[1].parse().ok();
-            } else if let Some(m) = CRIT_PROP.captures(l) {
-                if let Ok(v) = m[1].parse::<f64>() {
-                    item.props.insert("crit".to_string(), v);
-                }
-            } else if let Some(m) = ILVL_PROP.captures(l) {
-                item.ilvl = m[1].parse().ok();
-            } else if let Some(m) = QUAL_PROP.captures(l) {
-                item.quality = m[2].parse().ok();
-                if let Some(kind) = m.get(1) {
-                    item.quality_kind = Some(kind.as_str().to_string());
-                }
-            } else if let Some(m) = STACK_PROP.captures(l) {
-                item.stack = Some(StackInfo {
-                    size: parse_num(&m[1]),
-                    max: parse_num(&m[2]),
-                });
-            } else if item.rarity == "Gem" {
-                if let Some(m) = GEM_LVL_PROP.captures(l) {
-                    item.gem_level = m[1].parse().ok();
-                }
-            } else if item.item_class == "Waystones" {
-                if let Some(m) = MAP_NUM_PROP.captures(l) {
-                    let label = m[1].to_string();
-                    if let Some((_, key)) = MAP_PROPS.iter().find(|(re, _)| re.is_match(&label)) {
-                        if let Ok(v) = m[2].parse::<f64>() {
-                            item.props.insert((*key).to_string(), v);
-                            item.map_labels
-                                .get_or_insert_with(HashMap::new)
-                                .insert((*key).to_string(), label);
+            if let Some((k, v)) = l.split_once(": ") {
+                match k {
+                    "Armour" => {
+                        if let Some(n) = parse_leading_u32(v) {
+                            item.props.insert("ar".to_string(), n as f64);
                         }
                     }
+                    "Evasion Rating" => {
+                        if let Some(n) = parse_leading_u32(v) {
+                            item.props.insert("ev".to_string(), n as f64);
+                        }
+                    }
+                    "Energy Shield" => {
+                        if let Some(n) = parse_leading_u32(v) {
+                            item.props.insert("es".to_string(), n as f64);
+                        }
+                    }
+                    "Spirit" => {
+                        if let Some(n) = parse_leading_u32(v) {
+                            item.props.insert("spirit".to_string(), n as f64);
+                        }
+                    }
+                    "Runic Ward" => {
+                        if let Some(n) = parse_leading_u32(v) {
+                            item.props.insert("ward".to_string(), n as f64);
+                        }
+                    }
+                    "Physical Damage" => dmg_phys += parse_dmg_pairs(v),
+                    "Fire Damage" => dmg_fire += parse_dmg_pairs(v),
+                    "Cold Damage" => dmg_cold += parse_dmg_pairs(v),
+                    "Lightning Damage" => dmg_light += parse_dmg_pairs(v),
+                    "Chaos Damage" => dmg_chaos += parse_dmg_pairs(v),
+                    "Elemental Damage" => dmg_ele += parse_dmg_pairs(v),
+                    "Attacks per Second" => {
+                        if let Some(a) = parse_leading_f64(v) {
+                            aps = Some(a);
+                        }
+                    }
+                    "Critical Hit Chance" => {
+                        let end = scan_float_end(v.as_bytes(), 0);
+                        if end > 0 && v.as_bytes().get(end) == Some(&b'%') {
+                            if let Ok(c) = v[..end].parse::<f64>() {
+                                item.props.insert("crit".to_string(), c);
+                            }
+                        }
+                    }
+                    "Item Level" => {
+                        item.ilvl = parse_leading_u32(v);
+                    }
+                    "Stack Size" => {
+                        if let Some(st) = parse_stack_info(v) {
+                            item.stack = Some(st);
+                        }
+                    }
+                    "Requires" => {
+                        let req = if v.contains(" (augmented)") || v.contains(" (unmet)") {
+                            v.replace(" (augmented)", "").replace(" (unmet)", "")
+                        } else {
+                            v.to_string()
+                        };
+                        if let Some(lp) = req.find("Level ") {
+                            item.req_level = parse_leading_u32(&req[lp + 6..]);
+                        }
+                        item.requires = Some(req);
+                    }
+                    "Sockets" => {
+                        item.sockets = v.bytes().filter(|&b| b == b'S').count() as u32;
+                    }
+                    "Level" if item.rarity == "Gem" => {
+                        item.gem_level = parse_leading_u32(v);
+                    }
+                    _ if k.starts_with("Quality") => {
+                        if let Some((kind, q)) = parse_quality(l) {
+                            item.quality = Some(q);
+                            if kind.is_some() {
+                                item.quality_kind = kind;
+                            }
+                        }
+                    }
+                    _ if item.item_class == "Waystones" => {
+                        if let Some(key) = map_prop_key(k) {
+                            if let Some(val) = parse_leading_signed_f64(v) {
+                                item.props.insert(key.to_string(), val);
+                                item.map_labels
+                                    .get_or_insert_with(HashMap::new)
+                                    .insert(key.to_string(), k.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
+                if is_all_props && !is_skip_prop(k) {
+                    let aug = v.contains(" (augmented)");
+                    let val = if aug {
+                        v.replace(" (augmented)", "")
+                    } else {
+                        v.to_string()
+                    };
+                    item.properties.push(ItemProp {
+                        k: k.to_string(),
+                        v: val,
+                        aug,
+                    });
                 }
             } else {
                 match l {
@@ -417,45 +949,10 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
         }
     }
 
-    for sec in &sections[1..] {
-        for &l in sec {
-            if let Some(m) = REQ_PROP.captures(l) {
-                let req = REQ_TAG.replace_all(&m[1], "").into_owned();
-                if let Some(lv) = REQ_LVL.captures(&req) {
-                    item.req_level = lv[1].parse().ok();
-                }
-                item.requires = Some(req);
-            } else if let Some(m) = SOCKETS_PROP.captures(l) {
-                item.sockets = m[1].chars().filter(|c| *c == 'S').count() as u32;
-            }
-        }
-        if !sec
-            .iter()
-            .all(|l| PROPERTY_RE.is_match(l) && !TAGGED_RE.is_match(l))
-        {
-            continue;
-        }
-        for &l in sec {
-            if let Some(m) = KV_PROP.captures(l) {
-                let k = m[1].to_string();
-                if SKIP_PROPS.contains(k.as_str()) {
-                    continue;
-                }
-                let raw_v = &m[2];
-                let aug = raw_v.contains(" (augmented)");
-                let v = raw_v.replace(" (augmented)", "");
-                item.properties.push(ItemProp { k, v, aug });
-            }
-        }
-    }
-
     if let Some(a) = aps {
-        let ele = dmg.get("Fire").copied().unwrap_or(0.0)
-            + dmg.get("Cold").copied().unwrap_or(0.0)
-            + dmg.get("Lightning").copied().unwrap_or(0.0)
-            + dmg.get("Elemental").copied().unwrap_or(0.0);
-        let phys = dmg.get("Physical").copied().unwrap_or(0.0);
-        let chaos = dmg.get("Chaos").copied().unwrap_or(0.0);
+        let ele = dmg_fire + dmg_cold + dmg_light + dmg_ele;
+        let phys = dmg_phys;
+        let chaos = dmg_chaos;
         let r1 = |v: f64| (v * 10.0).round() / 10.0;
         item.props.insert("pdps".to_string(), r1(phys * a));
         item.props.insert("edps".to_string(), r1(ele * a));
@@ -464,32 +961,29 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
         item.props.insert("aps".to_string(), a);
     }
 
-    let mod_rarities = ["Normal", "Magic", "Rare", "Unique"];
-    let advanced = lines.iter().any(|l| MOD_HEADER.is_match(l));
-    item.advanced = advanced;
+    let is_mod_rarity = matches!(
+        item.rarity.as_str(),
+        "Normal" | "Magic" | "Rare" | "Unique"
+    );
 
-    if mod_rarities.contains(&item.rarity.as_str()) && !item.unidentified {
-        for sec in &sections[1..] {
-            let prop_count = sec
-                .iter()
-                .filter(|l| PROPERTY_RE.is_match(l) && !TAGGED_RE.is_match(l))
-                .count();
-            if prop_count == sec.len() {
+    if is_mod_rarity && !item.unidentified {
+        for (si, sec) in body_secs.iter().enumerate() {
+            if all_props_flags[si] {
                 continue;
             }
             let mut head_info: Option<HeaderInfo> = None;
             for &raw in sec {
-                if NOT_MODS.contains(raw) || PAREN_LINE.is_match(raw) {
+                if is_not_mod(raw) || is_paren_line(raw) {
                     continue;
                 }
-                if let Some(h) = MOD_HEADER.captures(raw) {
-                    let mut hi = header_info(&h[1]);
-                    if let Some(ref side) = hi.side {
+                if let Some(inner) = mod_header_inner(raw) {
+                    let mut hi = header_info(inner);
+                    if let Some(side) = hi.side {
                         let idx = item.affixes.len();
                         item.affixes.push(Affix {
-                            side: side.clone(),
+                            side: side.to_string(),
                             name: hi.name.clone(),
-                            tag: hi.tag.clone(),
+                            tag: hi.tag.to_string(),
                             tier: hi.tier,
                             lines: Vec::new(),
                         });
@@ -498,15 +992,19 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
                     head_info = Some(hi);
                     continue;
                 }
-                let no_range = RANGE.replace_all(raw, "$1");
-                let no_unscal = no_range.replace(" — Unscalable Value", "");
-                let stripped = TEXT_PAREN_RANGE.replace_all(&no_unscal, "$1");
+                let no_range = strip_value_ranges(raw);
+                let no_unscal: Cow<'_, str> = if no_range.contains(" — Unscalable Value") {
+                    Cow::Owned(no_range.replace(" — Unscalable Value", ""))
+                } else {
+                    no_range
+                };
+                let stripped = strip_text_paren_ranges(&no_unscal);
                 let boost = head_info.as_ref().map(|h| h.boost).unwrap_or(0);
                 let l = boost_line(&stripped, boost);
-                let t = TAGGED_RE.captures(&l);
-                if FORGED_ALDUR.is_match(&l) {
+                let t = match_tag_suffix(&l);
+                if is_forged_aldur(&l) {
                     item.mod_lines.push(ModLine {
-                        text: l,
+                        text: l.into_owned(),
                         tag: "rune".to_string(),
                         tier: None,
                         range: None,
@@ -519,30 +1017,25 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
                 }
                 let tier = head_info.as_ref().and_then(|h| h.tier);
                 let range = tier_range(raw, boost);
-                let raw_no_unscal = raw.replace(" — Unscalable Value", "");
-                let tr = TRAILING_TEXT_RANGE
-                    .captures(&raw_no_unscal)
-                    .map(|c| c[1].to_string());
-                let tag = if let Some(ref hi) = head_info {
+                let tr = trailing_text_range(raw);
+                let base_tag: &'static str = if let Some(ref hi) = head_info {
                     if hi.tag == "enchant" && !hi.corruption && item.item_class == "Jewels" {
-                        "explicit".to_string()
+                        "explicit"
                     } else {
-                        hi.tag.clone()
+                        hi.tag
                     }
                 } else {
-                    "explicit".to_string()
+                    "explicit"
                 };
-                let (mod_text, mod_tag) = if let Some(tc) = t {
-                    (tc[1].to_string(), tc[2].to_string())
+                let (mod_text, mod_tag) = if let Some((head, tag)) = t {
+                    (head.to_string(), tag.to_string())
                 } else {
-                    (l, tag)
+                    (l.into_owned(), base_tag.to_string())
                 };
                 if item.item_class == "Tablet" {
-                    if let Some(u) = TABLET_USES.captures(&mod_text) {
-                        if let Ok(v) = u[1].parse::<f64>() {
-                            item.props.insert("uses".to_string(), v);
-                            continue;
-                        }
+                    if let Some(u) = parse_tablet_uses(&mod_text) {
+                        item.props.insert("uses".to_string(), u);
+                        continue;
                     }
                 }
                 if let Some(idx) = head_info.as_ref().and_then(|h| h.affix_idx) {
@@ -603,6 +1096,13 @@ mod tests {
             .mod_lines
             .iter()
             .any(|l| l.text.contains("Blackflame Covenant can be Allocated")));
+    }
+
+    #[test]
+    fn parses_negative_tier_ranges() {
+        let r = tier_range("-10(-15--5)% reduced Attribute Requirements", 0).unwrap();
+        assert!((r.lo - (-15.0)).abs() < 1e-9);
+        assert!((r.hi - (-5.0)).abs() < 1e-9);
     }
 
     #[test]

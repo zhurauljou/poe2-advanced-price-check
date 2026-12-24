@@ -9,12 +9,10 @@ function alt(div, selfId) {
   if (div >= 1) {
     if (rates.mirror && div >= rates.mirror / 2) out.push(`${fmt(div / rates.mirror)} mirror`);
   } else {
-    // Large figure is in its own currency (money); here, in the others.
+    // Large figure is in its own currency (money); skip noisy sub-cent conversions on cheap items.
     const u = moneyUnit(div);
-    out.push(`${fmt(div)} div`);
+    if (div >= 0.05) out.push(`${fmt(div)} div`);
     if (u === 'chaos' && rates.exalted && selfId !== 'exalted') out.push(`${fmt(div * rates.exalted)} ex`);
-    // Cheaper than chaos: "how many per 1 chaos" is clearer than "0.0148 chaos".
-    if (u === 'ex' && rates.chaos && selfId !== 'chaos') out.push(t('{x} per {cur}', { x: fmt(1 / (div * rates.chaos)), cur: 'chaos' }));
   }
   return out.join(' · ');
 }
@@ -59,6 +57,8 @@ function renderExchangeHero() {
         ${x.spark && x.spark.length > 1 ? `<span class="tr ${dir}">${pct1(x.spark[0])} → ${pct1(x.spark[x.spark.length - 1])}</span>` : '<span class="v">—</span>'}</div>
       <div><span class="k">${t('24h volume')}</span><span class="v">${fmt(x.volume)} div</span></div>
     </div>${x.onExchange ? liveHtml(shown !== x.id ? shown : x.id === 'exalted' ? 'chaos' : 'exalted') : ''}`;
+  const heroImg = $('hero').querySelector('.big > img');
+  if (heroImg) heroImg.addEventListener('error', () => heroImg.remove(), { once: true });
 }
 
 // ---- live trade exchange: best offers right now (poe.ninja shows an hourly average). The exchange limit is strict
@@ -182,18 +182,23 @@ function renderElements() {
 // While searching: placeholders shaped like the result, so the window doesn't jump when prices arrive.
 function renderSearchingHero() {
   $('hero').hidden = false;
-  // Same layout as renderTradeHero: price on the left, reliability on the right, quick / patient line, bottom row.
+  // Same 2-column Bento layout as renderTradeHero.
   $('hero').innerHTML = `<div class="th">
-    <div class="th-top">
-      <div class="th-price"><span class="sk big"></span>
-        <div class="alt">${t('Searching the trade site…')}</div></div>
-      <span class="sk" data-w="96px"></span>
+    <div class="th-bento">
+      <div class="th-main">
+        <div class="th-head"><span class="sk" data-w="72px"></span><span class="sk" data-w="84px"></span></div>
+        <div class="th-price"><span class="sk big"></span>
+          <div class="alt">${t('Searching the trade site…')}</div></div>
+        <div class="th-foot"><span class="sk" data-w="110px"></span></div>
+      </div>
+      <div class="th-side">
+        <div class="th-tile"><span class="sk" data-w="56px"></span><span class="sk" data-w="64px"></span></div>
+        <div class="th-tile"><span class="sk" data-w="48px"></span><span class="sk" data-w="64px"></span></div>
+      </div>
     </div>
-    <div class="sell-inline">${['60px', '60px', '30px'].map((w) => `<span class="so"><span class="sk" data-w="${w}"></span></span>`).join('')}</div>
-    <div class="th-foot"><span class="sk" data-w="130px"></span><span class="sk" data-w="110px"></span></div>
   </div>`;
   $('results').hidden = false;
-  $('results').innerHTML = `<div class="sect"><span>${t('Cheapest listings')}</span></div><div class="lots">${[70, 55, 62, 48, 66].map((w) => `
+  $('results').innerHTML = `<div class="lots">${[70, 55, 62, 48, 66].map((w) => `
     <div class="lot sk-row"><span class="sk" data-w="58px"></span><span></span>
       <span class="sk" data-w="${w}%"></span><span class="sk" data-w="24px"></span></div>`).join('')}</div>`;
 }
@@ -247,7 +252,7 @@ function ageSummary(priced, usedFresh, usedBuyout) {
   }
   if (usedFresh) bits.push(t('estimate from listings ≤ 3 days old'));
   if (usedBuyout) bits.push(t('estimate from instant-buyout listings only'));
-  return bits.length ? ` <span class="ages-i${stale ? ' warn' : ''}" title="${esc(bits.join('\n'))}">ⓘ</span>` : '';
+  return bits.length ? ` <span class="ages-i${stale ? ' warn' : ''}" title="${esc(bits.join('\n'))}">${INFO_ICO}</span>` : '';
 }
 
 // A used tablet found among full ones: share of remaining uses (6 of 10 = 0.6), otherwise 1.
@@ -291,17 +296,6 @@ function renderTradeHero(r) {
   const ageInfo = ageSummary(priced, fresh.length >= 3 && fresh.length < priced.length, pool.length < weaker.length);
   // A callout, not a text line; the "more ▲ than ▼" reasoning goes to the tooltip.
   const ageHtml = (mostlyStronger ? `<div class="callout warn" title="${esc(t('Most listings are stronger than your item (more ▲ than ▼) — estimated from the weaker ones; your item is likely worth less than the list suggests'))}">${esc(t('Most listings are stronger than yours — priced from the weaker ones'))}</div>` : '');
-  // Second price: the same mods with any roll of their tier, i.e. how much the market pays extra for your rolls.
-  let floorHtml = '';
-  const fl = r.floor;
-  if (fl && fl.divs.length) {
-    const fest = fl.lots ? estimate(fl.lots) : mid(fl.divs.slice(0, 5).map((v) => v * k));
-    const premium = fest > 0 ? Math.round((est / fest - 1) * 100) : 0;
-    floorHtml = `<div class="floor" title="${t('Same modifiers with any roll of the same tier')}">
-      ${t('Any roll in tier:')} <b>${money(fest)}</b> · ${t('{n} listed', { n: fl.total })}
-      ${premium >= 15 ? `<span class="prem">${t('your rolls ≈ +{n}%', { n: premium })}</span>` : ''}</div>`;
-  }
-  floorHtml += rollsHint();
   // Fewer than MIN_LOTS prices behind the median is no estimate (core.js): shown grey with «?», kept out of the history,
   // the craft verdict and «What drives the price?».
   const thin = head.length < MIN_LOTS;
@@ -312,21 +306,27 @@ function renderTradeHero(r) {
   // cost a line) with reliability on the right; a stat strip under it (quick | patient | listings); callouts (missing key mod, stronger listings, rolls) in one style; at the
   // bottom "What drives the price?" and the last check (header.js prevCheckHtml lands in .th-foot).
   const market = listPrice(est);
+  const sideHtml = sellTilesHtml(priced, est, divs[0], median, divs.length, r.total);
   $('hero').innerHTML = `<div class="th">
-    <div class="th-top">
-      <div class="th-price">
-        <div class="big copy${thin ? ' thin' : ''}" data-note="~price ${market.amount} ${market.cur}" title="${esc(`${fl ? t('Like yours') : t('Estimated price')}\n${thin ? t('Too few listings to estimate — one or two prices can be anything') : t('Market price — click to copy the price note')}`)}">${moneyHtml(money(est))}${thin ? '?' : ''}</div>
-        <div class="alt">${moneyHtml(alt(est))}</div>
-        ${k < 1 ? `<div class="alt" title="${esc(t('Partly used tablets are rarely listed — priced as a full one, scaled by the uses left (an assumption)'))}">${moneyHtml(t('a full one ({full} uses) ≈ {price}', { full: Math.round(state.item.props.uses / k), price: money(est / k) }))}</div>` : ''}
+    <div class="th-bento${sideHtml ? '' : ' solo'}">
+      <div class="th-main">
+        <div class="th-head">
+          <span class="th-lbl">${esc(t('Estimated price'))}</span>
+          ${confidence(r.total, head, (fresh.length >= 3 ? fresh : pool).slice(0, 5), ageInfo)}
+        </div>
+        <div class="th-price">
+          <div class="big copy${thin ? ' thin' : ''}" data-note="~price ${market.amount} ${market.cur}" title="${esc(`${t('Estimated price')}\n${thin ? t('Too few listings to estimate — one or two prices can be anything') : t('Market price — click to copy the price note')}`)}">${moneyHtml(money(est))}${thin ? '?' : ''}</div>
+          <div class="alt">${moneyHtml(alt(est))}</div>
+          ${k < 1 ? `<div class="alt" title="${esc(t('Partly used tablets are rarely listed — priced as a full one, scaled by the uses left (an assumption)'))}">${moneyHtml(t('a full one ({full} uses) ≈ {price}', { full: Math.round(state.item.props.uses / k), price: money(est / k) }))}</div>` : ''}
+        </div>
+        <div class="th-foot">${drivable ? `<button class="link drive-btn" data-act="impact" title="${t('Searches again without each key modifier (a few trade requests)')}">${t('What drives the price?')}</button>` : ''}</div>
       </div>
-      ${confidence(r.total, head, (fresh.length >= 3 ? fresh : pool).slice(0, 5), ageInfo)}
+      ${sideHtml}
     </div>
-    ${sellHtml(priced, est, divs[0], median, divs.length, r.total)}
     ${missingKeyHtml()}
     ${ageHtml}
-    ${floorHtml}
+    ${rollsHint()}
     <div class="ninja-u">${ninjaLine()}</div>
-    <div class="th-foot">${drivable ? `<button class="link drive-btn" data-act="impact" title="${t('Searches again without each key modifier (a few trade requests)')}">${t('What drives the price?')}</button>` : '<span></span>'}</div>
   </div>`;
   glidePrice(est);
 }
@@ -461,25 +461,25 @@ function listPrice(div, cur = null) {
 // no higher than the next listings by price). A click copies "~price N currency" for a stash note.
 // Shown as a stat strip under the estimate — quick | patient | listings, a caption over each value, rules between them
 // (as poe.ninja and exchanges do): the listing count was only in the list header below.
-function sellHtml(priced, est, cheapest, median, n, total) {
+function sellTilesHtml(priced, est, cheapest, median, n, total) {
   if (!est || !priced.length) return '';
   const active = priced.filter((l) => l.age < 7);
   // One undercutting listing mustn't drag the "fast" price down: no lower than 60% of market.
   const quick = Math.min(est * 0.95, Math.max(est * 0.6, (active[0] || priced[0]).div * 0.95));
   const next = priced[Math.min(4, priced.length - 1)].div;
   const patient = Math.min(est * 2, Math.max(est * 1.2, next));
-  // Instead of "Cheapest / Median / Listings": prices to list at, the same numbers but as an action.
-  // Cheapest listing and median go in tooltips, the listing count in the list header.
-  // The market price is the big estimate itself (clickable), so only the quick and patient ones are listed here,
-  // in one line; one that rounds to the market price is dropped.
   // All three in the market price's currency: «1 div · quick 6 ex · patient 2 div» made you convert in your head.
   const { label: mkt, cur } = listPrice(est);
   const opts = [['Quick sale', quick, t('Just under the cheapest active listing — sells fastest. Cheapest listed: {price}', { price: money(cheapest) })],
     ['Patient', patient, t('Above the market — wait for a buyer. Median of {n}: {price}', { n, price: money(median) })]]
     .map(([k, div, title]) => ({ k, title, ...listPrice(div, cur) }))
     .filter((o, i, a) => o.label !== mkt && !a.slice(0, i).some((p) => p.label === o.label));
-  return `<div class="sell-inline">${opts.map((o) => `<span class="so"><span class="k">${t(o.k)}</span><span class="v copy" data-note="~price ${o.amount} ${o.cur}" title="${o.title}
-${t('Click to copy the price note')}">${moneyHtml(o.label)}</span></span>`).join('')}<span class="so"><span class="k">${t('Listings')}</span><span class="v">${fmt(total)}</span></span></div>`;
+  if (!opts.length) return '';
+  const tiles = opts.map((o) => `<div class="th-tile copy" data-note="~price ${o.amount} ${o.cur}" title="${esc(`${o.title}\n${t('Click to copy the price note')}`)}"><span class="k">${esc(t(o.k))}</span><span class="v">${moneyHtml(o.label)}</span></div>`);
+  if (tiles.length === 1) {
+    tiles.push(`<div class="th-tile"><span class="k">${esc(t('Listings'))}</span><span class="v">${fmt(total)}</span></div>`);
+  }
+  return `<div class="th-side">${tiles.join('')}</div>`;
 }
 
 // Mod contributions to price: search in turn without each of the main mods (up to 4), how much the price drops.

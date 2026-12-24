@@ -3,7 +3,7 @@ SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
 !ifndef VERSION
-  !define VERSION "0.4.0"
+  !define VERSION "0.4.1"
 !endif
 !ifndef EXE_SOURCE
   !define EXE_SOURCE "..\src-tauri\target\release\poe2-price-checker.exe"

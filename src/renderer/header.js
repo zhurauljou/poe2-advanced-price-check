@@ -64,7 +64,23 @@ function toggleLeagueMenu(open) {
   const on = open != null ? open : $('leagueMenu').hidden;
   $('leagueMenu').hidden = !on;
   $('ldrop').classList.toggle('open', on);
-  if (on) { toggleHistory(false); fit(); }
+  if (on) { toggleHistory(false); toggleMoreMenu(false); fit(); }
+}
+
+function toggleMoreMenu(open) {
+  const m = $('moreMenu');
+  if (!m) return;
+  const on = open != null ? open : m.hidden;
+  m.hidden = !on;
+  $('mdrop').classList.toggle('open', on);
+  if (on) { toggleLeagueMenu(false); toggleHistory(false); fit(); }
+}
+
+function syncMoreBtn() {
+  const m = $('moreMenu');
+  const d = $('mdrop');
+  if (!m || !d) return;
+  d.hidden = ![...m.querySelectorAll('button')].some((b) => !b.hidden);
 }
 
 // ---- check history: recent items with their estimate; click — check again (the window stays in place) ----
@@ -74,6 +90,7 @@ async function toggleHistory(open) {
   $('hdrop').classList.toggle('open', on);
   if (!on) return;
   toggleLeagueMenu(false);
+  toggleMoreMenu(false);
   const list = await window.pc.history().catch(() => []);
   $('histMenu').innerHTML = list.length ? list.map((h) => `<button data-hist="${esc(h.id)}"${state && h.id === state.historyId ? ' class="on"' : ''}>
       <span class="h-name">${esc((h.rarity === 'Rare' || h.rarity === 'Unique') && h.name ? h.name : h.baseType || h.name)}</span>

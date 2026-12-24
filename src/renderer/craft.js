@@ -1175,8 +1175,8 @@ function sessionHtml(r) {
 // briefly on a line under the odds table, full text in the tooltip.
 function chanceLine(m) {
   const date = m.league && state && m.league !== state.league ? `${m.collected}, ${m.league}` : m.collected;
-  if (m.source === 'exalt') return `<div class="craft-chance-note" title="${esc(t('Chances from {n} rares exalted to 6 modifiers with plain Exalted Orbs ({date}) — nobody picked them by their modifiers. PoE 2 game files have no modifier weights, so these are estimates, not exact odds.', { n: m.items, date }))}">ⓘ ${esc(t('Chances: from {n} exalted items ({date})', { n: fmt(m.items), date }))}</div>`;
-  return `<div class="craft-chance-note" title="${esc(t('Chances are rough estimates from {n} cheap trade listings ({date}) — PoE 2 game files have no modifier weights. Treat them as "common / rare", not exact odds.', { n: m.items, date }))}">ⓘ ${esc(t('Chances: a rough estimate from {n} trade listings ({date})', { n: fmt(m.items), date }))}</div>`;
+  if (m.source === 'exalt') return `<div class="craft-chance-note" title="${esc(t('Chances from {n} rares exalted to 6 modifiers with plain Exalted Orbs ({date}) — nobody picked them by their modifiers. PoE 2 game files have no modifier weights, so these are estimates, not exact odds.', { n: m.items, date }))}">${INFO_ICO} ${esc(t('Chances: from {n} exalted items ({date})', { n: fmt(m.items), date }))}</div>`;
+  return `<div class="craft-chance-note" title="${esc(t('Chances are rough estimates from {n} cheap trade listings ({date}) — PoE 2 game files have no modifier weights. Treat them as "common / rare", not exact odds.', { n: m.items, date }))}">${INFO_ICO} ${esc(t('Chances: a rough estimate from {n} trade listings ({date})', { n: fmt(m.items), date }))}</div>`;
 }
 
 // "Lucky ilvl": above the level of the last needed tier only unwanted mods' tiers remain (craft.js ilvlHint).
@@ -1186,7 +1186,7 @@ function ilvlHintHtml(h) {
   // One line up front; which unwanted modifiers gained tiers — in the tooltip with the why.
   const tip = `${t('Above it only unwanted modifiers got new tiers: {junk}', { junk })}
 ${t('A modifier family weighs more with each tier it has — extra tiers of unwanted modifiers slightly lower the odds of the wanted ones (community observation, not exact)')}`;
-  return `<div class="craft-chance-note" title="${esc(tip)}">ⓘ ${esc(t('Item level {ilvl}: no better than {from} for the wanted modifiers', { ilvl: h.ilvl, from: h.from }))}</div>`;
+  return `<div class="craft-chance-note" title="${esc(tip)}">${INFO_ICO} ${esc(t('Item level {ilvl}: no better than {from} for the wanted modifiers', { ilvl: h.ilvl, from: h.from }))}</div>`;
 }
 
 // ---- white base: Transmutation (regular / Greater 44+ / Perfect 70+) → magic with one mod ----
@@ -1594,7 +1594,7 @@ function renderCraft(r) {
   if (chanceNote) parts.push(chanceNote); // there were no tables with odds, but the plan has odds: the line goes at the end
   if (r.gamble && r.goal && r.goal.plan && r.goal.plan.length) parts.push(gambleHtml(r.gamble)); // at the end, after all the safe methods
   // Sources are reference, not a decision: an icon with a tooltip.
-  parts.push(`<div class="craft-foot"><b>${esc(t('Beta'))}</b> · ${esc(t('Odds are estimates — check expensive steps yourself'))}<span class="ages-i" title="${esc(t(r.chanceMeta ? 'Mod pool: game files (RePoE).' : "Mod pool: game files (RePoE). Roll chances aren't shown — PoE 2 files have no modifier weights."))} ${esc(t(r.fallbackDemand ? 'Demand: built-in class priorities (poe.ninja builds API is closed). Prices: poe.ninja and the trade site.' : 'Demand: builds on poe.ninja. Prices: poe.ninja and the trade site.'))}">ⓘ ${esc(t('Sources'))}</span></div>`);
+  parts.push(`<div class="craft-foot"><b>${esc(t('Beta'))}</b> · ${esc(t('Odds are estimates — check expensive steps yourself'))}<span class="ages-i" title="${esc(t(r.chanceMeta ? 'Mod pool: game files (RePoE).' : "Mod pool: game files (RePoE). Roll chances aren't shown — PoE 2 files have no modifier weights."))} ${esc(t(r.fallbackDemand ? 'Demand: built-in class priorities (poe.ninja builds API is closed). Prices: poe.ninja and the trade site.' : 'Demand: builds on poe.ninja. Prices: poe.ninja and the trade site.'))}">${INFO_ICO} ${esc(t('Sources'))}</span></div>`);
   // Wide window: plan on the left, all methods on the right (expanded).
   $('craft').innerHTML = head + `<div class="craft-cols"><div class="craft-l">${top.join('')}</div>`
     + `<details class="more-ways"${wide ? ' open' : ''}><summary>${t('All methods and modifier options')}</summary>${parts.join('')}</details></div>`;

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' https://web.poecdn.com data:; font-src 'self' data:; style-src 'self'; script-src 'self'">
+        content="default-src 'self' ipc: http://ipc.localhost; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' https://web.poecdn.com https://assets.poe.ninja data:; font-src 'self' data:; style-src 'self'; script-src 'self'">
   <title>PoE 2 Price Checker</title>
   <link rel="stylesheet" href="fonts/fonts.css">
   <link rel="stylesheet" href="style.css">
@@ -18,6 +18,14 @@
     <div id="ldrop" class="ldrop">
       <button id="leagueBtn" title="League" data-i18n-title="League"><span id="leagueName"></span><svg viewBox="0 0 12 8"><path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
       <div id="leagueMenu" class="lmenu" hidden></div>
+    </div>
+    <div id="mdrop" class="mdrop">
+      <button id="moreBtn" class="pinb" title="More" data-i18n-title="More"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25" fill="currentColor"/><circle cx="8" cy="8" r="1.25" fill="currentColor"/><circle cx="12.5" cy="8" r="1.25" fill="currentColor"/></svg></button>
+      <div id="moreMenu" class="lmenu mmenu" hidden>
+        <button id="open" hidden data-i18n="Trade site ↗">Trade site ↗</button>
+        <button id="copyLink" hidden data-i18n="Copy link" data-i18n-title="Copy the trade search link">Copy link</button>
+        <button id="poe2db" hidden title="poe2db.tw">poe2db ↗</button>
+      </div>
     </div>
     <button id="wideBtn" class="pinb wideb" title="Two columns"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 2.5v11" stroke="currentColor" stroke-width="1.3"/></svg></button>
     <button id="pinBtn" class="pinb" title="Pin the window: it stays open when you click the game" data-i18n-title="Pin the window: it stays open when you click the game"><svg viewBox="0 0 16 16"><path d="M10 1.5 14.5 6l-2 .5-2.5 2.5.5 3-1.5 1.5L6.5 11 2 15.5 1 15l4.5-4.5L3 7.5 4.5 6l3 .5L10 4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg></button>
@@ -46,23 +54,16 @@
     <div id="tab-price" class="tab">
     <section id="hero" class="hero" hidden></section>
     <section id="filters" hidden>
-      <div class="sect f-sect"><span data-i18n="Search filters">Search filters</span><span id="filterCount" class="f-cnt"></span></div>
       <div id="mods"></div>
       <div id="misc" class="misc"></div>
-      <button id="search">Search</button>
     </section>
     <div id="note" class="note" hidden></div>
     <section id="results" hidden></section>
+    <div id="searchBar" class="search-bar" hidden>
+      <button id="search" title="Search (Enter)" data-i18n-title="Search (Enter)"><span id="searchLabel" data-i18n="Search">Search</span><svg class="enter-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 3.5V9H4.2m0 0l2.8-2.8M4.2 9l2.8 2.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
     </div>
   </main>
-  <footer>
-    <span class="keys" data-i18n-title="Esc — close · Enter — search · click a listing — copy whisper"><kbd>Esc</kbd> <span data-i18n="key: close">close</span> <span class="k-enter"><kbd>Enter</kbd> <span data-i18n="key: search">search</span></span></span>
-    <span class="foot-links">
-      <button id="poe2db" class="link" hidden title="poe2db.tw">poe2db ↗</button>
-      <button id="copyLink" class="link" hidden data-i18n="Copy link" data-i18n-title="Copy the trade search link">Copy link</button>
-      <button id="open" class="link" hidden data-i18n="Trade site ↗">Trade site ↗</button>
-    </span>
-  </footer>
   <script src="tauri-bridge.js"></script>
   <script src="../shared/i18n.js"></script>
   <script src="../shared/methods.js"></script>

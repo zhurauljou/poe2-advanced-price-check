@@ -23,7 +23,9 @@ impl IconCache {
         if let Some(hit) = self.mem.read().await.get(key) {
             return hit.clone();
         }
-        let url = if key.starts_with("https://web.poecdn.com/gen/image/") {
+        let url = if key.starts_with("https://web.poecdn.com/gen/image/")
+            || key.starts_with("https://assets.poe.ninja/")
+        {
             Some(key.to_string())
         } else {
             dicts.currency_image(key).map(|s| s.to_string())
@@ -50,7 +52,14 @@ impl IconCache {
                 Err(_) => None,
             },
         };
-        let data = bytes.map(|b| format!("data:image/png;base64,{}", B64.encode(b)));
+        let data = bytes.map(|b| {
+            let mime = if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+                "image/webp"
+            } else {
+                "image/png"
+            };
+            format!("data:{mime};base64,{}", B64.encode(b))
+        });
         self.mem
             .write()
             .await

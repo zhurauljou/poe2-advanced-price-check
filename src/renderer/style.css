@@ -1180,3 +1180,139 @@ details.why > summary, details.more-ways > summary, details.vmore > summary, det
 /* The headline typing itself out: the rest is laid out but transparent (no reflow), a thin caret at the edge. */
 .vh .tw-rest { color: transparent; }
 .vh .tw::after { content: ""; display: inline-block; width: 1px; height: 1em; margin: 0 -1px 0 0; background: currentColor; vertical-align: -2px; }
+
+/* ---- Minimalist obsidian-and-gold overlay refresh (borderless tabs, matte bento price, frameless controls, sticky search) ---- */
+/* Topbar overflow menu (⋯): holds Trade site, Copy link, poe2db. */
+.topbar .mdrop, .topbar .pinb { -webkit-app-region: no-drag; }
+.mdrop { position: absolute; right: 82px; top: 50%; transform: translateY(-50%); z-index: 70; }
+.mdrop > button { position: static; transform: none; }
+.mdrop.open > button { color: var(--cream); }
+.lmenu.mmenu { left: auto; right: -4px; transform: none; min-width: 164px; animation: none; }
+.lmenu.mmenu::before { left: auto; right: 12px; margin-left: 0; }
+.mmenu button { font: 400 var(--fs-s) var(--body); letter-spacing: 0; padding: 6px 12px; }
+
+/* Borderless tabs: quiet bottom hairline + warm active backing + crisp gold diamond notch. */
+.tabs { border: 0; border-bottom: 1px solid #1e232c; background: transparent; box-shadow: none; }
+.tabs button { height: 36px; gap: 6px; }
+.tabs button + button { border-left: 0; }
+.tabs button:hover { background: rgba(218, 193, 142, .04); color: var(--ink-1); }
+.tabs button.on { color: var(--ink-1); text-shadow: none; background: linear-gradient(180deg, transparent, rgba(218, 193, 142, .06));
+                  box-shadow: inset 0 -1.5px 0 var(--gold); }
+.tabs button.on::after { left: 50%; bottom: -3px; width: 5px; height: 5px; margin-left: -2.5px;
+                         background: var(--gold); transform: rotate(45deg); }
+@keyframes notch-in { from { opacity: 0; transform: rotate(45deg) scale(.4); } }
+.tabs.stuck { background: var(--bg); box-shadow: -15px 0 0 rgb(var(--shade)), 15px 0 0 rgb(var(--shade)); }
+.tabs .badge { padding: 0; border: 0; border-radius: 0; font: 400 var(--fs-xs) var(--body); letter-spacing: 0; color: var(--ink-3); background: none; }
+.tabs .badge.med { color: #c9b48a; border: 0; }
+.tabs .badge.low { color: var(--muted); border: 0; }
+
+/* Matte 2-column Bento price card (scoped to trade estimate; exchange / empty / unique picker keep .hero surface). */
+.hero:has(.th) { padding: 0; background: none; border-radius: 0; }
+.hero .alt:empty { display: none; }
+.th-bento { display: grid; grid-template-columns: 1.38fr 1fr; gap: 6px; }
+.th-bento.solo { grid-template-columns: 1fr; }
+.th-main { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; min-height: 98px; padding: 11px 13px;
+           border-radius: 5px; background: #171b23; border: 1px solid rgba(218, 193, 142, .12); }
+.th-bento.solo .th-main { min-height: 0; gap: 6px; }
+.th-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.th-lbl { font: 400 var(--fs-xs) var(--body); color: var(--ink-3); }
+.th-head .conf { margin-top: 0; font-size: var(--fs-xs); white-space: nowrap; }
+.th-main .big.copy { font: 700 34px/1 var(--body); letter-spacing: -.01em; gap: 6px; text-shadow: none; }
+.th-main .big img.ci { width: 26px; height: 26px; margin-left: 0; transform: none; filter: none; }
+.th-main .th-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 10px;
+                    margin-top: 4px; padding-top: 0; border-top: 0; }
+.th-main .th-foot:empty { display: none; }
+.th-main .th-foot .drive-btn { font-size: var(--fs-xs); font-weight: 400; color: var(--gold); }
+.th-main .th-foot .prev-check { margin-top: 0; font-size: var(--fs-xs); }
+.th-side { display: grid; grid-template-rows: 1fr 1fr; gap: 6px; }
+.th-side.one { grid-template-rows: 1fr; }
+.th-tile { display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 7px 11px;
+           border-radius: 5px; background: #131720; border: 0; transition: background .12s; }
+.th-tile.copy { cursor: pointer; }
+.th-tile.copy:hover { background: #191e2a; }
+.th-tile.copy:hover .v { color: #fff4b4; }
+.th-tile .k { font: 400 var(--fs-xs) var(--body); letter-spacing: 0; color: var(--ink-3); }
+.th-tile .v { display: inline-flex; align-items: center; gap: 4px; font: 700 var(--t-16)/1.15 var(--body);
+              color: var(--ink-1); font-variant-numeric: tabular-nums; }
+.th-tile .v img.ci { width: 17px; height: 17px; vertical-align: -2px; }
+.hero .th .sk.big { width: 112px; height: 28px; margin: 2px 0; }
+.hero .th :is(.floor, .ninja-u, .prev-check) { margin-top: 4px; padding: 0 2px; font-size: var(--fs-xs); color: var(--ink-3); }
+.hero .th .prev-check b { color: var(--ink-2); font-weight: 600; }
+.th-bento + :is(.callout, .miss-key, .floor, .ninja-u, .prev-check) { margin-top: 8px; }
+
+/* Frameless options row: pure typographic currency switcher on the left, boxless Buyable now on the right. */
+.mod input[type=number] { border-radius: 3px; }
+.misc { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 0; padding: 4px 4px 0; }
+.misc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+#misc .seg { display: inline-flex; align-items: center; gap: 12px; }
+#misc .seg button { padding: 2px 0; margin: 0; border: 0; border-bottom: 1.5px solid transparent; border-radius: 0;
+                    background: none; box-shadow: none; font: 400 var(--t-16)/1.25 var(--game); letter-spacing: .02em;
+                    color: #8c8577; transition: color .12s, border-color .12s; }
+#misc .seg button:hover { color: var(--ink-2); background: none; }
+#misc .seg button.on { color: var(--ink-1); background: none; border-bottom-color: var(--gold); }
+#misc .opt { font-size: var(--fs-s); color: var(--ink-1); }
+#misc .opt.off { color: var(--muted); }
+#misc .opt-match { align-self: flex-start; color: var(--ink-2); }
+#misc .opt-match input { width: 42px; height: 22px; padding: 0 4px; font-size: var(--fs-s); }
+
+/* Quiet left/right listings header and borderless rows. */
+.lots-head { display: flex; align-items: baseline; justify-content: space-between; padding: 4px 4px;
+             font: 700 var(--fs-s) var(--sc); letter-spacing: .04em; color: var(--ink-3); }
+.lots-head .cnt { font: 600 var(--fs-xs) var(--body); letter-spacing: 0; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.lots { border: 0; border-radius: 0; background: none; overflow: visible; }
+.lot { border-radius: 0; border-bottom: 1px solid rgba(255, 255, 255, .035); }
+.lot:last-child { border-bottom: 0; }
+.lot:nth-child(even):not(:hover) { background: none; }
+
+/* Sticky Search bar pinned to viewport bottom with upward fade scrim. */
+.search-bar { position: sticky; bottom: 0; z-index: 25; margin: 0 -14px -12px; padding: 8px 14px 12px; background: var(--bg); }
+.search-bar::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px;
+                      background: linear-gradient(0deg, rgba(11, 16, 23, .95), rgba(11, 16, 23, 0));
+                      pointer-events: none; opacity: 0; transition: opacity .16s ease; }
+body.can-down .search-bar::before { opacity: 1; }
+#search { position: static; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+          width: 100%; height: 36px; margin: 0; font: 700 var(--t-16) var(--sc); letter-spacing: .05em; color: var(--gold); }
+#search .enter-ico { width: 13px; height: 13px; opacity: .65; flex: none; }
+#search.dirty { box-shadow: none; }
+#search.dirty .enter-ico { opacity: .85; }
+
+/* Wide 2-column layout with dedicated search bar slot under filters/note. */
+body.wide #tab-price:not([hidden]) {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto auto auto auto 1fr;
+  column-gap: 16px; align-items: start;
+  grid-template-areas:
+    "hero filters"
+    "results filters"
+    "results note"
+    "results search"
+    "results .";
+}
+body.wide #searchBar { grid-area: search; margin: 0 0 -12px; padding: 8px 0 12px; }
+
+/* Crisp vector info icon (replaces thin pixelated Unicode ⓘ) */
+.info-ico { width: 13px; height: 13px; flex: none; display: inline-block; vertical-align: -2px; }
+.conf { display: inline-flex; align-items: center; }
+.conf > span:first-child { display: inline-flex; align-items: center; }
+.conf .cb { margin-right: 6px; vertical-align: 0; }
+.ages-i { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--ink-3); font-weight: 400; cursor: help; vertical-align: middle; }
+.ages-i .info-ico { vertical-align: 0; }
+.ages-i:hover { color: var(--ink-1); }
+.ages-i.warn { color: var(--warn); }
+
+/* Aligned tooltip filter chips and bound inputs */
+.tt .row { gap: 2px 12px; }
+.tt .row > span { display: inline-flex; align-items: center; }
+.tp { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 2px 6px; margin: 1px 0;
+      border-radius: 3px; line-height: 1.15; }
+.tp.on { padding: 2px 2px 2px 7px; border-color: #6b5a3a; background: rgba(218, 193, 142, .07); box-shadow: none; }
+.tp.on:not(:has(.tp-in)) { padding: 2px 7px; }
+.tp-op { line-height: 1; }
+.tp-in { width: 44px; height: 20px; margin: 0; padding: 1px 4px 0; border-radius: 2px;
+         font: 700 var(--fs-s)/18px var(--body); vertical-align: 0; }
+.tt .req-rest { margin-left: -4px; }
+
+/* Listings: quiet top hairline instead of redundant heading, straight status stripe, subtle expand link */
+body:not(.wide) #results { padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, .05); }
+.lots-more { font-weight: 400; font-size: var(--fs-xs); color: var(--ink-3); margin: 6px auto 2px; }
+.lots-more:hover { color: var(--ink-1); text-decoration: none; }

@@ -5,9 +5,13 @@ use crate::stats::{OrdinalInfo, StatsIndex};
 use crate::weights::{is_aldur_weapon, niche_of, weight, ENABLE_FROM, KEEP_FROM};
 use once_cell::sync::Lazy;
 use regex::Regex;
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 const PROP_MIN: f64 = 0.97;
 const PROP_LOOSE: f64 = 0.85;
@@ -94,13 +98,248 @@ pub struct CurrencyMeta {
 
 #[derive(Default)]
 pub struct TradeDicts {
-    pub types: HashSet<String>,
-    pub uniques_by_base: HashMap<String, Vec<String>>,
-    pub currency_info: HashMap<String, CurrencyMeta>,
-    pub currency_by_text: HashMap<String, String>,
+    pub types: FxHashSet<String>,
+    pub uniques_by_base: FxHashMap<String, Vec<String>>,
+    pub currency_info: FxHashMap<String, CurrencyMeta>,
+    pub currency_by_text: FxHashMap<String, String>,
 }
 
 impl TradeDicts {
+    #[inline]
+    fn normalize_image(p: &str) -> Option<String> {
+        if p.is_empty() {
+            return None;
+        }
+        if p.starts_with("http://") || p.starts_with("https://") {
+            Some(p.to_string())
+        } else {
+            Some(format!("https://web.poecdn.com{p}"))
+        }
+    }
+
+    pub fn build_from_bytes(&mut self, items_bytes: &[u8], static_bytes: &[u8]) {
+        self.types.clear();
+        self.uniques_by_base.clear();
+        self.currency_info.clear();
+        self.currency_by_text.clear();
+
+        #[derive(Deserialize)]
+        struct ItemEntry {
+            #[serde(rename = "type")]
+            ty: Option<String>,
+            name: Option<String>,
+        }
+        struct ResultEntriesSeed<F>(F);
+        impl<'de, F> DeserializeSeed<'de> for ResultEntriesSeed<F>
+        where
+            F: FnMut(ItemEntry),
+        {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_map(self)
+            }
+        }
+        impl<'de, F> Visitor<'de> for ResultEntriesSeed<F>
+        where
+            F: FnMut(ItemEntry),
+        {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("trade items object")
+            }
+            fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key == "result" {
+                        map.next_value_seed(GroupsSeqSeed(&mut self.0))?;
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        struct GroupsSeqSeed<'a, F>(&'a mut F);
+        impl<'de, 'a, F: FnMut(ItemEntry)> DeserializeSeed<'de> for GroupsSeqSeed<'a, F> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_seq(self)
+            }
+        }
+        impl<'de, 'a, F: FnMut(ItemEntry)> Visitor<'de> for GroupsSeqSeed<'a, F> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("groups array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while seq.next_element_seed(OneGroupMapSeed(self.0))?.is_some() {}
+                Ok(())
+            }
+        }
+        struct OneGroupMapSeed<'a, F>(&'a mut F);
+        impl<'de, 'a, F: FnMut(ItemEntry)> DeserializeSeed<'de> for OneGroupMapSeed<'a, F> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_map(self)
+            }
+        }
+        impl<'de, 'a, F: FnMut(ItemEntry)> Visitor<'de> for OneGroupMapSeed<'a, F> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("group object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key == "entries" {
+                        map.next_value_seed(EntriesSeqSeed(self.0))?;
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        struct EntriesSeqSeed<'a, F>(&'a mut F);
+        impl<'de, 'a, F: FnMut(ItemEntry)> DeserializeSeed<'de> for EntriesSeqSeed<'a, F> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_seq(self)
+            }
+        }
+        impl<'de, 'a, F: FnMut(ItemEntry)> Visitor<'de> for EntriesSeqSeed<'a, F> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("entries array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while let Some(e) = seq.next_element::<ItemEntry>()? {
+                    (self.0)(e);
+                }
+                Ok(())
+            }
+        }
+
+        let mut de_items = serde_json::Deserializer::from_slice(items_bytes);
+        let _ = ResultEntriesSeed(|e: ItemEntry| {
+            let Some(ty) = e.ty else { return };
+            if let Some(name) = e.name {
+                let list = self.uniques_by_base.entry(ty).or_default();
+                if !list.iter().any(|x| x == &name) {
+                    list.push(name);
+                }
+            } else {
+                self.types.insert(ty);
+            }
+        })
+        .deserialize(&mut de_items);
+
+        #[derive(Deserialize)]
+        struct StaticEntry {
+            id: Option<String>,
+            text: Option<String>,
+            image: Option<String>,
+        }
+        struct StaticRootSeed<'a>(&'a mut TradeDicts);
+        impl<'de, 'a> DeserializeSeed<'de> for StaticRootSeed<'a> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_map(self)
+            }
+        }
+        impl<'de, 'a> Visitor<'de> for StaticRootSeed<'a> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("static data object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key == "result" {
+                        map.next_value_seed(StaticGroupsSeed(self.0))?;
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        struct StaticGroupsSeed<'a>(&'a mut TradeDicts);
+        impl<'de, 'a> DeserializeSeed<'de> for StaticGroupsSeed<'a> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_seq(self)
+            }
+        }
+        impl<'de, 'a> Visitor<'de> for StaticGroupsSeed<'a> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("static groups array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while seq.next_element_seed(StaticOneGroupSeed(self.0))?.is_some() {}
+                Ok(())
+            }
+        }
+        struct StaticOneGroupSeed<'a>(&'a mut TradeDicts);
+        impl<'de, 'a> DeserializeSeed<'de> for StaticOneGroupSeed<'a> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_map(self)
+            }
+        }
+        impl<'de, 'a> Visitor<'de> for StaticOneGroupSeed<'a> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("static group object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    if key == "entries" {
+                        map.next_value_seed(StaticEntriesSeed(self.0))?;
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        struct StaticEntriesSeed<'a>(&'a mut TradeDicts);
+        impl<'de, 'a> DeserializeSeed<'de> for StaticEntriesSeed<'a> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+                d.deserialize_seq(self)
+            }
+        }
+        impl<'de, 'a> Visitor<'de> for StaticEntriesSeed<'a> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("static entries array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while let Some(e) = seq.next_element::<StaticEntry>()? {
+                    let text = e.text.unwrap_or_default();
+                    let image = e.image.as_deref().and_then(TradeDicts::normalize_image);
+                    if let Some(id) = e.id {
+                        self.0
+                            .currency_info
+                            .entry(id)
+                            .or_insert_with(|| CurrencyMeta {
+                                text: text.clone(),
+                                image: image.clone(),
+                            });
+                    }
+                    if !text.is_empty() {
+                        if let Some(img) = image {
+                            self.0.currency_by_text.entry(text).or_insert(img);
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let mut de_static = serde_json::Deserializer::from_slice(static_bytes);
+        let _ = StaticRootSeed(self).deserialize(&mut de_static);
+    }
+
     pub fn build(&mut self, items: &Value, static_data: &Value) {
         self.types.clear();
         self.uniques_by_base.clear();
@@ -137,7 +376,7 @@ impl TradeDicts {
                         let image = e
                             .get("image")
                             .and_then(|x| x.as_str())
-                            .map(|p| format!("https://web.poecdn.com{p}"));
+                            .and_then(Self::normalize_image);
                         if let Some(id) = e.get("id").and_then(|x| x.as_str()) {
                             self.currency_info.entry(id.to_string()).or_insert_with(|| {
                                 CurrencyMeta {
@@ -886,9 +1125,18 @@ pub fn prepare(
                 None
             }
         })
-        .map(|row| ExchangeInfo {
-            on_exchange: dicts.is_exchangeable(&row.id),
-            row: row.clone(),
+        .map(|row| {
+            let mut row = row.clone();
+            if row.image.is_none() {
+                row.image = dicts
+                    .currency_image(&row.id)
+                    .or_else(|| dicts.currency_image(&row.name))
+                    .map(|s| s.to_string());
+            }
+            ExchangeInfo {
+                on_exchange: dicts.is_exchangeable(&row.id),
+                row,
+            }
         });
 
     let search_mods = item.rarity == "Rare" || item.rarity == "Magic";
@@ -1784,22 +2032,6 @@ pub async fn search(
         .map(|a| a.iter().filter_map(|x| x.as_str()).take(10).collect())
         .unwrap_or_default();
 
-    let mut loose = f.clone();
-    let mut has_tight = false;
-    if !f.rolls_loosened {
-        for m in &mut loose.mods {
-            if m.enabled {
-                if let Some(ref r) = m.range {
-                    if m.min.map_or(false, |mv| mv > r.lo.ceil()) {
-                        m.min = Some(r.lo.ceil());
-                        has_tight = true;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut floor: Option<Value> = None;
     let mut listings = Vec::new();
     let mut listings_error: Option<String> = None;
 
@@ -1856,18 +2088,6 @@ pub async fn search(
         }
     }
 
-    if has_tight && listings_error.is_none() {
-        match quick_prices(api, stats, &league_enc, item, &loose, gen).await {
-            Ok(v) => floor = Some(v),
-            Err(e) => {
-                if e.starts_with('⊘') {
-                    return Err(e);
-                }
-                log_line(&format!("floor price skipped: {e}"));
-            }
-        }
-    }
-
     let unpriced = listings
         .iter()
         .filter(|l| !l["amount"].is_null() && l["divine"].is_null())
@@ -1884,7 +2104,7 @@ pub async fn search(
         "filters": f,
         "dropped": dropped,
         "relaxStopped": relax_stopped,
-        "floor": floor,
+        "floor": Value::Null,
     }))
 }
 

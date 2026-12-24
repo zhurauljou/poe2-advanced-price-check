@@ -13,6 +13,8 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 }
 
+const INFO_ICO = '<svg class="info-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 7.3v4.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="4.7" r="1" fill="currentColor"/></svg>';
+
 // Error text from the main process without the Electron wrapper ("Error invoking remote method 'search': Error: …").
 function errText(e) {
   return String((e && e.message) || e).replace(/^Error invoking remote method '[\w-]+': (Error: )?/, '');
@@ -219,6 +221,8 @@ function updateSbar(show) {
   const h = b.clientHeight, sh = b.scrollHeight;
   sbar.hidden = sh <= h + 1;
   b.classList.toggle('scrolls', !sbar.hidden);
+  b.classList.toggle('can-up', !sbar.hidden && b.scrollTop > 2);
+  b.classList.toggle('can-down', !sbar.hidden && b.scrollTop + h < sh - 2);
   if (sbar.hidden) return;
   const thumb = Math.max(28, (h * h) / sh);
   sbar.style.height = `${thumb}px`;
@@ -238,10 +242,61 @@ function sbarSoon() {
 }
 document.body.addEventListener('scroll', sbarSoon, { passive: true });
 // The first wheel over the window while the game has focus: take the focus, or scrolling stutters ('focus-overlay', main.js).
-document.addEventListener('wheel', () => { if (!document.hasFocus()) window.pc.focusSelf(); }, { passive: true });
-window.addEventListener('resize', () => updateSbar(false));
+// Damped inertial wheel scroll on document.body (skipped for reduced motion and nested scrollable lists).
+let wheelTarget = 0;
+let wheelRaf = 0;
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+function stopWheelInertia() {
+  if (wheelRaf) { cancelAnimationFrame(wheelRaf); wheelRaf = 0; }
+  wheelTarget = document.body.scrollTop;
+}
+function findInnerScrollable(el, dy) {
+  let node = el;
+  while (node && node !== document.body && node !== document.documentElement) {
+    if (node.scrollHeight > node.clientHeight + 1) {
+      const oy = getComputedStyle(node).overflowY;
+      if (oy === 'auto' || oy === 'scroll') {
+        const atTop = node.scrollTop <= 0;
+        const atBot = node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+        if ((dy < 0 && !atTop) || (dy > 0 && !atBot)) return node;
+      }
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+function stepWheelInertia() {
+  const b = document.body;
+  const max = Math.max(0, b.scrollHeight - b.clientHeight);
+  wheelTarget = Math.max(0, Math.min(max, wheelTarget));
+  const cur = b.scrollTop;
+  const diff = wheelTarget - cur;
+  if (Math.abs(diff) < 0.5) {
+    b.scrollTop = wheelTarget;
+    wheelRaf = 0;
+    return;
+  }
+  b.scrollTop = cur + diff * 0.22;
+  wheelRaf = requestAnimationFrame(stepWheelInertia);
+}
+document.addEventListener('wheel', (e) => {
+  if (!document.hasFocus()) window.pc.focusSelf();
+  if (reduceMotion.matches || e.ctrlKey || Math.abs(e.deltaY) < 0.5) return;
+  const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * document.body.clientHeight : e.deltaY;
+  if (findInnerScrollable(e.target, dy)) return;
+  const max = document.body.scrollHeight - document.body.clientHeight;
+  if (max <= 1) return;
+  e.preventDefault();
+  wheelTarget = Math.max(0, Math.min(max, (wheelRaf ? wheelTarget : document.body.scrollTop) + dy));
+  if (!wheelRaf) wheelRaf = requestAnimationFrame(stepWheelInertia);
+}, { passive: false });
+window.addEventListener('resize', () => { stopWheelInertia(); updateSbar(false); });
+document.addEventListener('keydown', (e) => {
+  if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) stopWheelInertia();
+});
 document.addEventListener('mousemove', (e) => { if (e.clientX > window.innerWidth - 16) sbarSoon(); }, { passive: true });
 sbar.addEventListener('pointerdown', (e) => {
+  stopWheelInertia();
   const b = document.body;
   const startY = e.clientY, startTop = b.scrollTop;
   const ratio = (b.scrollHeight - b.clientHeight) / Math.max(1, b.clientHeight - sbar.offsetHeight);
@@ -264,11 +319,11 @@ function fit() {
   fitQueued = true;
   requestAnimationFrame(async () => {
     fitQueued = false;
-    // Header and footer height — for the pinned tabs and the "Search" button (position: sticky).
+    // Header height — for the pinned tabs (position: sticky).
     document.body.style.setProperty('--head-h', `${document.querySelector('.head').offsetHeight}px`);
-    document.body.style.setProperty('--foot-h', `${document.querySelector('footer').offsetHeight}px`);
+
     const content = [...document.body.children].reduce((s, el) => s + el.offsetHeight, 0) + 2;
-    const menus = ['leagueMenu', 'histMenu'].map($).filter((m) => m && !m.hidden);
+    const menus = ['leagueMenu', 'histMenu', 'moreMenu'].map($).filter((m) => m && !m.hidden);
     const r = await window.pc.fit(Math.max(content, ...menus.map((m) => Math.ceil(m.getBoundingClientRect().bottom) + 8)), wide);
     // Two columns don't fit the screen width — the window stays narrow (main decides), so does the layout.
     if (r && wide && !r.wide) setWide(false);

@@ -59,7 +59,7 @@ mod imp {
         unsafe { SetForegroundWindow(hwnd as HWND) != 0 }
     }
 
-    pub fn place_and_show_noactivate(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    pub fn show_topmost_noactivate(hwnd: isize) {
         if hwnd == 0 {
             return;
         }
@@ -75,17 +75,19 @@ mod imp {
             ) -> i32;
         }
         const HWND_TOPMOST: isize = -1;
+        const SWP_NOSIZE: u32 = 0x0001;
+        const SWP_NOMOVE: u32 = 0x0002;
         const SWP_NOACTIVATE: u32 = 0x0010;
         const SWP_SHOWWINDOW: u32 = 0x0040;
         unsafe {
             let _ = SetWindowPos(
                 hwnd as HWND,
                 HWND_TOPMOST as HWND,
-                x,
-                y,
-                w,
-                h,
-                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                0,
+                0,
+                0,
+                0,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
             );
         }
     }
@@ -170,6 +172,20 @@ mod imp {
 
     pub fn is_game_title(title: &str) -> bool {
         title == "Path of Exile 2" || title == "Path of Exile"
+    }
+
+    pub fn is_game_running() -> bool {
+        extern "system" {
+            fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
+        }
+        for title in ["Path of Exile 2", "Path of Exile"] {
+            let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+            let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+            if !hwnd.is_null() {
+                return true;
+            }
+        }
+        false
     }
 
     fn key_input(vk: u16, up: bool) -> INPUT {
@@ -426,7 +442,7 @@ mod imp {
             game_only: bool,
             on_hotkey: Arc<dyn Fn() + Send + Sync>,
             on_esc: Arc<dyn Fn() + Send + Sync>,
-            on_leave_game: Arc<dyn Fn() + Send + Sync>,
+            on_game_focus: Arc<dyn Fn(bool) + Send + Sync>,
         ) -> Self {
             let _ = HOOK_STATE.set(std::sync::Mutex::new(HookState {
                 hotkey,
@@ -478,8 +494,11 @@ mod imp {
                         || (overlay_hwnd != 0 && fg == overlay_hwnd)
                         || (compare_hwnd != 0 && fg == compare_hwnd);
                     if fg != 0 && !in_app_or_game {
-                        let cb = on_leave_game.clone();
-                        thread::spawn(move || cb());
+                        let cb = on_game_focus.clone();
+                        thread::spawn(move || cb(false));
+                    } else if is_game_title(&title) {
+                        let cb = on_game_focus.clone();
+                        thread::spawn(move || cb(true));
                     }
                     let want_main = if capturing {
                         false
@@ -672,9 +691,10 @@ mod stub {
     }
     pub fn foreground_hwnd() -> isize { 0 }
     pub fn focus_window(_hwnd: isize) -> bool { false }
-    pub fn place_and_show_noactivate(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32) {}
+    pub fn show_topmost_noactivate(_hwnd: isize) {}
     pub fn hide_hwnd(_hwnd: isize) {}
     pub fn window_title(_hwnd: isize) -> String { String::new() }
+    pub fn is_game_running() -> bool { false }
     pub fn cursor_pos() -> (i32, i32) { (400, 300) }
     pub fn work_area_for_point(_x: i32, _y: i32) -> WorkArea { WorkArea { x: 0, y: 0, w: 1920, h: 1080 } }
     pub fn trim_working_set() {}
@@ -684,7 +704,7 @@ mod stub {
     pub fn set_autostart(_enabled: bool) {}
     pub struct HotkeyHandle;
     impl HotkeyHandle {
-        pub fn start(_hk: String, _go: bool, _on_hk: Arc<dyn Fn() + Send + Sync>, _on_esc: Arc<dyn Fn() + Send + Sync>, _on_leave: Arc<dyn Fn() + Send + Sync>) -> Self { Self }
+        pub fn start(_hk: String, _go: bool, _on_hk: Arc<dyn Fn() + Send + Sync>, _on_esc: Arc<dyn Fn() + Send + Sync>, _on_game_focus: Arc<dyn Fn(bool) + Send + Sync>) -> Self { Self }
         pub fn update(&self, _hk: Option<String>, _go: Option<bool>, _cap: Option<bool>, _esc: Option<bool>, _ow: Option<isize>, _cw: Option<isize>) {}
         pub fn test_register(&self, _hk: &str) -> bool { false }
     }

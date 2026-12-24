@@ -22,7 +22,6 @@ function renderResults(r) {
   // A fresh search fades its rows in (style.css .lots.enter); a re-render of the same result stays still.
   const fresh = r !== lotsShownFor;
   box.innerHTML = `
-    <div class="sect"><span>${t('Cheapest listings')} <b class="cnt">${r.total.toLocaleString('en-US')}</b></span></div>
     <div class="lots${showAllLots ? ' all' : ''}${fresh ? ' enter' : ''}">${r.listings.map((l, i) => `
       <div class="lot${i >= LOTS_SHOWN ? ' more' : ''}${ageClass(l.indexed)}${stateRowClass(l)}" data-i="${i}" title="${l.whisper ? t('Copy whisper to seller') : t('Instant buyout — opens the trade site (Travel to Hideout)')}">
         <span class="chip">${fmt(l.amount)} ${curIcon(l.currency, l.currencyName)}</span>
@@ -32,7 +31,7 @@ function renderResults(r) {
         <span class="acts">${l.whisper ? `<i data-a="whisper" title="${t('Whisper in game — opens chat with the message, you press Enter')}"><svg viewBox="0 0 16 16"><path d="M2 3h12v8H7l-3 3v-3H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></i>` : ''}<i data-a="site" title="${t('Open this listing on the trade site')}">↗</i>${l.tip ? `<i data-a="pin" title="${t('Pin the comparison card')}"><svg viewBox="0 0 16 16"><path d="M10 2l4 4-2 1-2 3 1 2-1 1-3-3-4 4-1-1 4-4-3-3 1-1 2 1 3-2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg></i>` : ''}</span>
       </div>`).join('')}
     </div>
-    ${r.listings.length > LOTS_SHOWN ? `<button class="link lots-more">${showAllLots ? t('Show fewer') : r.total > r.listings.length ? t('Show the {n} cheapest', { n: r.listings.length }) : t('Show all {n}', { n: r.listings.length })}</button>` : ''}`;
+    ${r.listings.length > LOTS_SHOWN ? `<button class="link lots-more">${showAllLots ? t('Show fewer') : t('Show more')}</button>` : ''}`;
   lotsShownFor = r; // re-renders of the same result (show all, hover) don't replay the entrance
   const more = box.querySelector('.lots-more');
   if (more) more.addEventListener('click', () => { showAllLots = !showAllLots; renderResults(r); fit(); });
@@ -254,7 +253,7 @@ function markDirty() {
   // Filters changed: the previous "mod contributions" no longer apply.
   if (state.impact) { impactSeq++; state.impact = null; document.querySelectorAll('#mods .drive').forEach((x) => x.remove()); }
   const b = $('search');
-  if (!b.classList.contains('dirty')) { b.classList.add('dirty'); b.textContent = t('Search · filters changed'); }
+  if (!b.classList.contains('dirty')) b.classList.add('dirty');
   schedulePreview();
 }
 
@@ -285,7 +284,6 @@ async function runSearch(relax = false) {
   state.est = null;
   state.estThin = false;
   $('search').classList.remove('dirty');
-  $('search').textContent = t('Search');
   $('search').disabled = true;
   setStatus('');
   heroRender = renderSearchingHero;
@@ -307,10 +305,11 @@ async function runSearch(relax = false) {
     state.tradeUrl = r.url;
     $('open').hidden = false;
     $('copyLink').hidden = false;
+    syncMoreBtn();
     // The preview of edited filters prices from these listings, against the filters they were found with.
     lastResult = r;
     state.searchedFilters = JSON.parse(JSON.stringify(state.filters));
-    heroRender = () => { renderTradeHero(r); ($('hero').querySelector('.th-foot') || $('hero')).insertAdjacentHTML('beforeend', prevCheckHtml()); renderResults(r); renderElements(); };
+    heroRender = () => { renderTradeHero(r); ($('hero').querySelector('.th') || $('hero')).insertAdjacentHTML('beforeend', prevCheckHtml()); renderResults(r); renderElements(); };
     heroRender();
     // History keeps the automatic check's price: a manual search with half the filters unchecked is another question.
     if (!state.estThin && relax) recordPrice(state.est);

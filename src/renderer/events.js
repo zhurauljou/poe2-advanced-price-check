@@ -33,6 +33,10 @@ window.pc.onItem((data) => {
   $('open').hidden = true;
   $('copyLink').hidden = true;
   $('poe2db').hidden = !(state.item.name || state.item.baseType);
+  syncMoreBtn();
+  toggleMoreMenu(false);
+  stopWheelInertia();
+  document.body.scrollTop = 0;
   $('craftBadge').textContent = openSlotsBadge(state.item);
   pinnedLot = null;
   $('demandBadge').textContent = '';
@@ -348,21 +352,25 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && state && state.searchable && !e.repeat && !$('search').disabled && !$('tab-price').hidden
     && !e.target.closest('button, summary, a, [data-act]')) searchNow();
   if (e.key === 'Escape') {
-    // First close an open league list, not the whole window.
+    // First close an open dropdown menu, not the whole window.
     if (!$('leagueMenu').hidden) toggleLeagueMenu(false);
     else if (!$('histMenu').hidden) toggleHistory(false);
+    else if (!$('moreMenu').hidden) toggleMoreMenu(false);
     else window.pc.hide();
   }
 });
-$('open').addEventListener('click', () => state.tradeUrl && window.pc.openUrl(state.tradeUrl));
+$('moreBtn').addEventListener('click', (e) => { e.stopPropagation(); toggleMoreMenu(); });
+$('open').addEventListener('click', () => { toggleMoreMenu(false); if (state.tradeUrl) window.pc.openUrl(state.tradeUrl); });
 // Search link: to share or open later.
 $('copyLink').addEventListener('click', () => {
+  toggleMoreMenu(false);
   if (!state.tradeUrl) return;
   window.pc.copy(state.tradeUrl);
   setStatus(t('Link copied'));
 });
 // Item page on poe2db: uniques by name, everything else by base.
 $('poe2db').addEventListener('click', () => {
+  toggleMoreMenu(false);
   const it = state && state.item;
   if (!it) return;
   const page = it.rarity === 'Unique' && it.name ? it.name : it.baseType || it.name;
@@ -413,6 +421,7 @@ $('leagueMenu').addEventListener('click', async (e) => {
 document.addEventListener('click', (e) => {
   if (!e.target.closest('#ldrop')) toggleLeagueMenu(false);
   if (!e.target.closest('#hdrop')) toggleHistory(false);
+  if (!e.target.closest('#mdrop')) toggleMoreMenu(false);
 });
 
 // ---- UI language: static labels from index.html (data-i18n) and redraw of what's shown ----
@@ -420,7 +429,6 @@ function applyLang() {
   document.documentElement.lang = window.i18n.getLang();
   document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
-  $('search').textContent = t($('search').classList.contains('dirty') ? 'Search · filters changed' : 'Search');
 }
 applyLang();
 

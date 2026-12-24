@@ -24,6 +24,7 @@
   const RU = {
     // ---- window: tabs, header, footer ----
     League: 'Лига',
+    More: 'Ещё',
     'Close (Esc)': 'Закрыть (Esc)',
     Close: 'Закрыть',
     Price: 'Цена',
@@ -31,6 +32,7 @@
     Craft: 'Крафт',
     'Search filters': 'Фильтры поиска',
     Search: 'Поиск',
+    'Search (Enter)': 'Поиск (Enter)',
     'Search · filters changed': 'Поиск · фильтры изменены',
     'key: close': 'закрыть',
     'key: search': 'поиск',
@@ -193,6 +195,7 @@
     'Instant buyout': 'Мгновенный выкуп',
     'Whisper in game — opens chat with the message, you press Enter': 'Шёпот в игре — откроет чат с сообщением, Enter жмёте вы',
     'Open this listing on the trade site': 'Открыть этот лот на трейде',
+    'Show more': 'Показать ещё',
     'Show fewer': 'Свернуть',
     'Show all {n}': 'Показать все {n}',
     'Show the {n} cheapest': 'Показать {n} самых дешёвых',

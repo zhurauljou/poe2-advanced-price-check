@@ -161,6 +161,7 @@ const CURRENCIES = [['any', 'Any'], ['divine', 'Divine'], ['chaos', 'Chaos'], ['
 function renderFilters() {
   const box = $('filters');
   box.hidden = !state.searchable;
+  if ($('searchBar')) $('searchBar').hidden = !state.searchable;
   if (!state.searchable) return;
   const f = state.filters;
   // Parts of sums (Σ resistances, Σ life) — under their sum, collapsed under "+ N mods"; an enabled part expands it.
@@ -184,15 +185,14 @@ function renderFilters() {
   $('mods').querySelectorAll('.mod[data-i]').forEach((row) => syncSlider(row, f.mods[+row.dataset.i]));
   updateFilterCount();
   // Defence/DPS, levels and sockets are picked right in the tooltip under the header — here, price currency and "online".
-  $('misc').innerHTML = `
+  // Variant mods (Legacy on Mageblood) are searched as "any N of the selected": the threshold can be changed by hand.
+  const opts = f.mods.filter((m) => m.enabled && m.option).length;
+  const optMinHtml = opts > 1
+    ? `<label class="opt opt-match">${t('Match ≥')} <input type="number" data-optmin min="1" max="${opts}" value="${Math.min(opts, f.optionMin || opts)}"> ${t('of {n} checked', { n: opts })}</label>`
+    : '';
+  $('misc').innerHTML = `${optMinHtml}<div class="misc-row">
     <div class="seg" title="${t('Which currency listings to search')}">${CURRENCIES.map(([id, label]) =>
       `<button data-cur="${id}"${f.priceCurrency === id ? ' class="on"' : ''}>${id === 'any' ? t(label) : label}</button>`).join('')}</div>
     <label class="opt${f.online ? '' : ' off'}"><input type="checkbox" data-o="online"${f.online ? ' checked' : ''}><span title="${t('Instant Buyout or seller online — like the trade site default')}">${t('Buyable now')}</span></label>
-    <label class="opt${f.flex ? '' : ' off'}"><input type="checkbox" data-o="flex"${f.flex ? ' checked' : ''}><span title="${t('With 3+ minor modifiers checked, find items that have all but one of them (key modifiers stay required)')}">${t('Allow 1 minor mod missing')}</span></label>`;
-  // Variant mods (Legacy on Mageblood) are searched as "any N of the selected": the threshold can be changed by hand.
-  const opts = f.mods.filter((m) => m.enabled && m.option).length;
-  if (opts > 1) {
-    $('misc').insertAdjacentHTML('afterbegin', `<label class="opt">${t('Match ≥')} <input type="number" data-optmin min="1" max="${opts}"
-      value="${Math.min(opts, f.optionMin || opts)}"> ${t('of {n} checked', { n: opts })}</label>`);
-  }
+  </div>`;
 }

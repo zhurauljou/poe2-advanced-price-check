@@ -1,15 +1,15 @@
-mod api;
+pub mod api;
 mod client_lang;
 mod files;
 mod history;
 mod hotkeys;
 mod icons;
-mod parser;
-mod pricing;
+pub mod parser;
+pub mod pricing;
 mod settings;
-mod stats;
+pub mod stats;
 mod updater;
-mod weights;
+pub mod weights;
 mod winapi_win;
 
 use api::ApiClient;
@@ -50,7 +50,9 @@ const OVERLAY_WIDE_W: f64 = 960.0;
 const COMPARE_W: f64 = 400.0;
 const SETTINGS_W: f64 = 460.0;
 const UPDATES_W: f64 = 420.0;
-const IDLE_UNLOAD_SECS: u64 = 45;
+const IDLE_UNLOAD_NO_GAME_SECS: u64 = 30;
+const IDLE_UNLOAD_IN_GAME_SECS: u64 = 15 * 60;
+const IDLE_CHECK_STEP_SECS: u64 = 30;
 
 pub struct AppState {
     pub api: Arc<ApiClient>,
@@ -77,6 +79,7 @@ pub struct AppState {
     pub overlay_ready: AtomicBool,
     pub overlay_focused: AtomicBool,
     pub overlay_visible: AtomicBool,
+    pub parked_for_alt_tab: AtomicBool,
     pub positioning_until_ms: AtomicI64,
     pub anchor_y: AtomicI32,
     pub interacted: AtomicBool,
@@ -120,6 +123,7 @@ impl AppState {
             overlay_ready: AtomicBool::new(false),
             overlay_focused: AtomicBool::new(false),
             overlay_visible: AtomicBool::new(false),
+            parked_for_alt_tab: AtomicBool::new(false),
             positioning_until_ms: AtomicI64::new(0),
             anchor_y: AtomicI32::new(0),
             interacted: AtomicBool::new(false),
@@ -142,11 +146,28 @@ fn phys_px(logical: f64, ui_scale: f64, dpr: f64) -> i32 {
 }
 
 fn place_overlay(win: &WebviewWindow, state: &AppState, x: i32, y: i32, w: i32, h: i32) {
+    let target_w = w.max(1) as u32;
+    let target_h = h.max(1) as u32;
+    let pos_changed = win
+        .outer_position()
+        .map(|p| p.x != x || p.y != y)
+        .unwrap_or(true);
+    let size_changed = win
+        .inner_size()
+        .map(|sz| sz.width != target_w || sz.height != target_h)
+        .unwrap_or(true);
+    if !pos_changed && !size_changed {
+        return;
+    }
     state
         .positioning_until_ms
         .store(now_ms() + 250, Ordering::Release);
-    let _ = win.set_position(PhysicalPosition::new(x, y));
-    let _ = win.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    if pos_changed {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+    if size_changed {
+        let _ = win.set_size(PhysicalSize::new(target_w, target_h));
+    }
 }
 
 fn valid_saved_pos(pos: Option<&WindowPos>, dpr: f64) -> Option<(i32, i32)> {
@@ -303,7 +324,7 @@ fn show_overlay_inactive(app: &AppHandle, state: &AppState, _near_cursor: bool) 
     let dpr = win.scale_factor().unwrap_or(1.0);
     let w = phys_px(if wide { OVERLAY_WIDE_W } else { OVERLAY_W }, scale, dpr);
     let h = win
-        .outer_size()
+        .inner_size()
         .map(|sz| sz.height as i32)
         .unwrap_or_else(|_| phys_px(320.0, scale, dpr));
 
@@ -330,20 +351,20 @@ fn show_overlay_inactive(app: &AppHandle, state: &AppState, _near_cursor: bool) 
     state.anchor_y.store(y, Ordering::Relaxed);
     let fy = y.min(wa.y + wa.h - h).max(wa.y);
 
-    state
-        .positioning_until_ms
-        .store(now_ms() + 250, Ordering::Release);
+    let was_visible = state.overlay_visible.load(Ordering::Acquire);
     state.interacted.store(false, Ordering::Relaxed);
+    state.parked_for_alt_tab.store(false, Ordering::Release);
     state.overlay_visible.store(true, Ordering::Release);
-    let _ = win.set_zoom(scale);
+    place_overlay(&win, state, x, fy, w, h);
 
-    let hwnd = state.overlay_hwnd.load(Ordering::Relaxed);
-    if hwnd != 0 {
-        winapi_win::place_and_show_noactivate(hwnd, x, fy, w, h);
-    } else {
-        place_overlay(&win, state, x, fy, w, h);
-        let _ = win.set_always_on_top(true);
-        let _ = win.show();
+    if !was_visible {
+        let hwnd = state.overlay_hwnd.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            winapi_win::show_topmost_noactivate(hwnd);
+        } else {
+            let _ = win.set_always_on_top(true);
+            let _ = win.show();
+        }
     }
     sync_esc(app, state);
 }
@@ -365,6 +386,7 @@ fn hide_overlay_with_focus(app: &AppHandle, state: &Arc<AppState>, restore_focus
     let had_focus = state.overlay_focused.load(Ordering::Relaxed)
         || (overlay_h != 0 && winapi_win::foreground_hwnd() == overlay_h);
     state.overlay_visible.store(false, Ordering::Release);
+    state.parked_for_alt_tab.store(false, Ordering::Release);
     state.overlay_focused.store(false, Ordering::Relaxed);
     state.interacted.store(false, Ordering::Relaxed);
     if let Some(win) = app.get_webview_window("main") {
@@ -393,13 +415,22 @@ fn hide_overlay_with_focus(app: &AppHandle, state: &Arc<AppState>, restore_focus
         let app_c = app.clone();
         let st_c = state.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(IDLE_UNLOAD_SECS)).await;
-            if st_c.hide_seq.load(Ordering::Acquire) != seq {
-                return;
-            }
-            if st_c.overlay_visible.load(Ordering::Acquire) {
-                return;
-            }
+            let mut elapsed = 0u64;
+            let game_running = loop {
+                tokio::time::sleep(Duration::from_secs(IDLE_CHECK_STEP_SECS)).await;
+                if st_c.hide_seq.load(Ordering::Acquire) != seq
+                    || st_c.overlay_visible.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                elapsed += IDLE_CHECK_STEP_SECS;
+                let running = winapi_win::is_game_running();
+                if (!running && elapsed >= IDLE_UNLOAD_NO_GAME_SECS)
+                    || elapsed >= IDLE_UNLOAD_IN_GAME_SECS
+                {
+                    break running;
+                }
+            };
             if let Some(cmp) = app_c.get_webview_window("compare") {
                 let _ = cmp.destroy();
             }
@@ -418,7 +449,7 @@ fn hide_overlay_with_focus(app: &AppHandle, state: &Arc<AppState>, restore_focus
                     handle.update(None, None, None, Some(false), Some(0), Some(0));
                 }
             }
-            log_line(&format!("idle {IDLE_UNLOAD_SECS}s: unloaded WebView2"));
+            log_line(&format!("idle {elapsed}s (game={game_running}): unloaded WebView2"));
             winapi_win::trim_working_set();
         });
     }
@@ -498,43 +529,45 @@ async fn load_data(app: &AppHandle, state: &Arc<AppState>, force: bool) -> Resul
         state.api.clear_cache(None).await;
     }
     let (stats_res, items_res, static_res, leagues_res) = tokio::join!(
-        state.api.trade_stats(),
-        state.api.trade_items(),
-        state.api.trade_static(),
-        state.api.trade_leagues(),
+        state.api.trade_stats_bytes(),
+        state.api.trade_items_bytes(),
+        state.api.trade_static_bytes(),
+        state.api.trade_leagues_bytes(),
     );
-    let stats_json = stats_res?;
-    let items_json = items_res?;
-    let static_json = static_res?;
-    let leagues_json = leagues_res.unwrap_or_else(|_| json!([]));
+    let stats_bytes = stats_res?;
+    let items_bytes = items_res?;
+    let static_bytes = static_res?;
+    let leagues_bytes = leagues_res.unwrap_or_else(|_| b"[]".to_vec());
 
     {
         let mut idx = state.stats.write().await;
-        idx.build(&stats_json);
+        idx.build_from_bytes(&stats_bytes);
     }
     {
         let mut dicts = state.dicts.write().await;
-        dicts.build(&items_json, &static_json);
+        dicts.build_from_bytes(&items_bytes, &static_bytes);
     }
 
-    let mut league_names: Vec<String> = leagues_json
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|l| {
-                    let realm = l.get("realm").and_then(|x| x.as_str()).unwrap_or("poe2");
-                    if realm != "poe2" {
-                        return None;
-                    }
-                    let id = l.get("id").and_then(|x| x.as_str())?;
-                    if id.contains("SSF") || id.contains("Ruthless") {
-                        return None;
-                    }
-                    Some(id.to_string())
-                })
-                .collect()
+    #[derive(serde::Deserialize)]
+    struct LeagueEntry {
+        realm: Option<String>,
+        id: Option<String>,
+    }
+    let mut league_names: Vec<String> = serde_json::from_slice::<Vec<LeagueEntry>>(&leagues_bytes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|l| {
+            let realm = l.realm.as_deref().unwrap_or("poe2");
+            if realm != "poe2" {
+                return None;
+            }
+            let id = l.id?;
+            if id.contains("SSF") || id.contains("Ruthless") {
+                return None;
+            }
+            Some(id)
         })
-        .unwrap_or_default();
+        .collect();
 
     if league_names.is_empty() {
         league_names = vec![
@@ -592,10 +625,9 @@ async fn price_check_text(
     let detected_lang = ClientLang::detect(&raw_text, &client_lang_setting);
     let text = if detected_lang != "en" {
         let cdir = cache_dir();
-        let http = reqwest::Client::new();
         {
             let mut cl = state.client_lang.lock().await;
-            let _ = cl.ensure_loaded(&detected_lang, &cdir, &http).await;
+            let _ = cl.ensure_loaded(&detected_lang, &cdir, &state.api.http).await;
         }
         let stats = state.stats.read().await;
         let cl = state.client_lang.lock().await;
@@ -623,15 +655,18 @@ async fn price_check_text(
         )
     };
 
-    let ninja_state = state.api.ninja.read().await;
-    let by_name = ninja_state.by_name.clone();
-    let rates = ninja_state.rates.clone();
-    drop(ninja_state);
-
-    let mut prepared = {
+    let (mut prepared, rates) = {
+        let ninja_state = state.api.ninja.read().await;
         let stats = state.stats.read().await;
         let dicts = state.dicts.read().await;
-        prepare(parsed.clone(), &stats, &dicts, &by_name, &rates)
+        let prep = prepare(
+            parsed.clone(),
+            &stats,
+            &dicts,
+            &ninja_state.by_name,
+            &ninja_state.rates,
+        );
+        (prep, ninja_state.rates.clone())
     };
     prepared.filters.online = search_online;
     prepared.filters.flex = search_flex;
@@ -1134,7 +1169,7 @@ async fn set_wide(
         let scale = state.settings.read().await.ui_scale.clamp(0.8, 1.5);
         let dpr = w.scale_factor().unwrap_or(1.0);
         let h = w
-            .outer_size()
+            .inner_size()
             .map(|sz| sz.height as i32)
             .unwrap_or_else(|_| phys_px(360.0, scale, dpr));
         let (x, y) = w.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
@@ -1259,12 +1294,26 @@ async fn compare_fit(
             let raw_ty =
                 mp.y + (cmp_y * scale * dpr).round() as i32 - (40.0 * dpr).round() as i32;
             let ty = raw_ty.min(wa.y + wa.h - ch).max(wa.y);
+            let target_w = cw.max(1) as u32;
+            let target_h = ch.max(1) as u32;
+            if cmp
+                .outer_position()
+                .map(|p| p.x != tx || p.y != ty)
+                .unwrap_or(true)
+            {
+                let _ = cmp.set_position(PhysicalPosition::new(tx, ty));
+            }
+            if cmp
+                .inner_size()
+                .map(|sz| sz.width != target_w || sz.height != target_h)
+                .unwrap_or(true)
+            {
+                let _ = cmp.set_size(PhysicalSize::new(target_w, target_h));
+            }
             let cmp_h = state.compare_hwnd.load(Ordering::Relaxed);
             if cmp_h != 0 {
-                winapi_win::place_and_show_noactivate(cmp_h, tx, ty, cw, ch);
+                winapi_win::show_topmost_noactivate(cmp_h);
             } else {
-                let _ = cmp.set_position(PhysicalPosition::new(tx, ty));
-                let _ = cmp.set_size(PhysicalSize::new(cw.max(1) as u32, ch.max(1) as u32));
                 let _ = cmp.show();
             }
         }
@@ -1659,7 +1708,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            log_line("app starting (Tauri 2 + Lazy WebView2 v0.4.0)");
+            log_line(concat!("app starting (Tauri 2 + Lazy WebView2 v", env!("CARGO_PKG_VERSION"), ")"));
 
             // Build system tray icon & menu (zero WebView2 spawned at startup!).
             let tray_icon = app.default_window_icon().cloned();
@@ -1767,12 +1816,52 @@ pub fn run() {
                 Arc::new(move || {
                     hide_overlay(&app_esc, &st_esc);
                 }),
-                Arc::new(move || {
-                    if st_leave.overlay_visible.load(Ordering::Acquire)
-                        && !st_leave.pinned.load(Ordering::Relaxed)
-                        && !is_demo_mode()
+                Arc::new(move |in_game| {
+                    if is_demo_mode() {
+                        return;
+                    }
+                    if !in_game {
+                        if !st_leave.overlay_visible.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if !st_leave.pinned.load(Ordering::Relaxed) {
+                            hide_overlay_with_focus(&app_leave, &st_leave, false);
+                        } else {
+                            // Keep pinned state intact while parking windows off-screen during Alt+Tab.
+                            st_leave.parked_for_alt_tab.store(true, Ordering::Release);
+                            st_leave.overlay_visible.store(false, Ordering::Release);
+                            st_leave.overlay_focused.store(false, Ordering::Relaxed);
+                            let cmp_h = st_leave.compare_hwnd.load(Ordering::Relaxed);
+                            if let Some(cmp) = app_leave.get_webview_window("compare") {
+                                let _ = cmp.hide();
+                            }
+                            if cmp_h != 0 {
+                                winapi_win::hide_hwnd(cmp_h);
+                            }
+                            if let Some(win) = app_leave.get_webview_window("main") {
+                                let _ = win.hide();
+                            }
+                            let overlay_h = st_leave.overlay_hwnd.load(Ordering::Relaxed);
+                            if overlay_h != 0 {
+                                winapi_win::hide_hwnd(overlay_h);
+                            }
+                            if let Ok(g) = st_leave.hotkeys.lock() {
+                                if let Some(ref handle) = *g {
+                                    handle.update(None, None, None, Some(false), None, None);
+                                }
+                            }
+                        }
+                    } else if st_leave.parked_for_alt_tab.swap(false, Ordering::AcqRel)
+                        && st_leave.pinned.load(Ordering::Relaxed)
                     {
-                        hide_overlay_with_focus(&app_leave, &st_leave, false);
+                        st_leave.overlay_visible.store(true, Ordering::Release);
+                        let overlay_h = st_leave.overlay_hwnd.load(Ordering::Relaxed);
+                        if overlay_h != 0 {
+                            winapi_win::show_topmost_noactivate(overlay_h);
+                        } else if let Some(win) = app_leave.get_webview_window("main") {
+                            let _ = win.show();
+                        }
+                        sync_esc(&app_leave, &st_leave);
                     }
                 }),
             );

@@ -480,6 +480,86 @@ impl ApiClient {
         }
     }
 
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        let res = self
+            .http
+            .get(url)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(format!("{url} → {}", res.status().as_u16()));
+        }
+        res.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn cached_bytes(&self, name: &str, url: &str, max_age_h: u64) -> Result<Vec<u8>, String> {
+        let f = cache_dir().join(name);
+        let fresh = fs::metadata(&f)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .map_or(false, |d| d < Duration::from_secs(max_age_h * 3600));
+        if fresh {
+            if let Ok(bytes) = tokio::fs::read(&f).await {
+                if !bytes.is_empty() {
+                    return Ok(bytes);
+                }
+            }
+        }
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_string()));
+        match self.get_bytes(url).await {
+            Ok(bytes) => {
+                let _ = write_file_atomic(&f, &bytes);
+                let mut off = self.offline_host.write().await;
+                if *off == host {
+                    *off = None;
+                }
+                Ok(bytes)
+            }
+            Err(e) => {
+                if let Ok(old) = fs::read(&f) {
+                    if !old.is_empty() {
+                        *self.offline_host.write().await = host;
+                        return Ok(old);
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn trade_stats_bytes(&self) -> Result<Vec<u8>, String> {
+        self.cached_bytes("stats.json", &format!("{TRADE}/api/trade2/data/stats"), 24)
+            .await
+    }
+    pub async fn trade_items_bytes(&self) -> Result<Vec<u8>, String> {
+        self.cached_bytes("items.json", &format!("{TRADE}/api/trade2/data/items"), 24)
+            .await
+    }
+    pub async fn trade_static_bytes(&self) -> Result<Vec<u8>, String> {
+        self.cached_bytes(
+            "static.json",
+            &format!("{TRADE}/api/trade2/data/static"),
+            24,
+        )
+        .await
+    }
+    pub async fn trade_leagues_bytes(&self) -> Result<Vec<u8>, String> {
+        self.cached_bytes(
+            "leagues.json",
+            &format!("{TRADE}/api/trade2/data/leagues"),
+            6,
+        )
+        .await
+    }
+
     pub async fn trade_stats(&self) -> Result<Value, String> {
         self.cached("stats.json", &format!("{TRADE}/api/trade2/data/stats"), 24)
             .await
@@ -526,69 +606,72 @@ impl ApiClient {
         for &cat in NINJA_TYPES {
             let url = format!("{NINJA}/economy/exchange/current/overview?league={q}&type={cat}");
             let this = self.clone();
-            futs.push(async move { (cat, this.get_json(&url).await.ok()) });
+            futs.push(async move { (cat, this.get_bytes(&url).await.ok()) });
         }
         let results = futures_join_all(futs).await;
 
         let mut by_name = HashMap::new();
         let mut by_id = HashMap::new();
-        let mut core_rates: Option<Value> = None;
+        let mut core_chaos: Option<f64> = None;
+        let mut core_exalted: Option<f64> = None;
 
         for (cat, data_opt) in results {
-            let Some(d) = data_opt else { continue };
-            let Some(lines) = d.get("lines").and_then(|x| x.as_array()) else {
+            let Some(raw) = data_opt else { continue };
+            let Ok(d) = serde_json::from_slice::<NinjaExchangeOverview>(&raw) else {
                 continue;
             };
-            if let Some(cr) = d.get("core").and_then(|c| c.get("rates")) {
-                core_rates = Some(cr.clone());
-            }
-            let mut meta: HashMap<String, &Value> = HashMap::new();
-            if let Some(items) = d.get("items").and_then(|x| x.as_array()) {
-                for it in items {
-                    if let Some(id) = it.get("id").and_then(|x| x.as_str()) {
-                        meta.insert(id.to_string(), it);
+            if let Some(ref core) = d.core {
+                if let Some(ref cr) = core.rates {
+                    if cr.chaos.is_some() {
+                        core_chaos = cr.chaos;
+                    }
+                    if cr.exalted.is_some() {
+                        core_exalted = cr.exalted;
                     }
                 }
             }
-            if let Some(c_items) = d
-                .get("core")
-                .and_then(|c| c.get("items"))
-                .and_then(|x| x.as_array())
-            {
-                for it in c_items {
-                    if let Some(id) = it.get("id").and_then(|x| x.as_str()) {
-                        meta.insert(id.to_string(), it);
+            let mut meta: HashMap<&str, &NinjaExchangeItem> = HashMap::new();
+            for it in &d.items {
+                if let Some(id) = it.id.as_deref() {
+                    meta.insert(id, it);
+                }
+            }
+            if let Some(ref core) = d.core {
+                for it in &core.items {
+                    if let Some(id) = it.id.as_deref() {
+                        meta.insert(id, it);
                     }
                 }
             }
-            for ln in lines {
-                let Some(id) = ln.get("id").and_then(|x| x.as_str()) else {
+            for ln in &d.lines {
+                let Some(id) = ln.id.as_deref() else {
                     continue;
                 };
                 let Some(it) = meta.get(id) else { continue };
-                let Some(name) = it.get("name").and_then(|x| x.as_str()) else {
+                let Some(name) = it.name.as_deref() else {
                     continue;
                 };
                 let image = it
-                    .get("image")
-                    .and_then(|x| x.as_str())
-                    .map(|p| format!("https://web.poecdn.com{p}"));
-                let spark = ln
-                    .get("sparkline")
-                    .and_then(|s| s.get("data"))
-                    .and_then(|a| a.as_array())
-                    .map(|arr| arr.iter().map(|v| v.as_f64()).collect());
+                    .image
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                    .map(|p| {
+                        if p.starts_with("http://") || p.starts_with("https://") {
+                            p.to_string()
+                        } else {
+                            format!("https://web.poecdn.com{p}")
+                        }
+                    });
+                let spark = ln.sparkline.as_ref().and_then(|s| s.data.clone());
+                let change = ln.sparkline.as_ref().and_then(|s| s.total_change);
                 let row = NinjaRow {
                     id: id.to_string(),
                     name: name.to_string(),
                     category: cat.to_string(),
                     image,
-                    divine: ln.get("primaryValue").and_then(|x| x.as_f64()),
-                    volume: ln.get("volumePrimaryValue").and_then(|x| x.as_f64()),
-                    change: ln
-                        .get("sparkline")
-                        .and_then(|s| s.get("totalChange"))
-                        .and_then(|x| x.as_f64()),
+                    divine: ln.primary_value,
+                    volume: ln.volume_primary_value,
+                    change,
                     spark,
                 };
                 by_name.insert(name.to_string(), row.clone());
@@ -622,18 +705,8 @@ impl ApiClient {
                 .map(|v| 1.0 / v)
         };
         let rates = NinjaRates {
-            chaos: per("chaos").or_else(|| {
-                core_rates
-                    .as_ref()
-                    .and_then(|c| c.get("chaos"))
-                    .and_then(|v| v.as_f64())
-            }),
-            exalted: per("exalted").or_else(|| {
-                core_rates
-                    .as_ref()
-                    .and_then(|c| c.get("exalted"))
-                    .and_then(|v| v.as_f64())
-            }),
+            chaos: per("chaos").or(core_chaos),
+            exalted: per("exalted").or(core_exalted),
             mirror: by_id.get("mirror").and_then(|r| r.divine),
         };
         let mut n = self.ninja.write().await;
@@ -670,42 +743,31 @@ impl ApiClient {
                     let url =
                         format!("{NINJA}/economy/stash/current/item/overview?league={q}&type={ut}");
                     let this = self.clone();
-                    futs.push(async move { this.get_json(&url).await.ok() });
+                    futs.push(async move { this.get_bytes(&url).await.ok() });
                 }
                 let results = futures_join_all(futs).await;
                 if results.iter().all(|r| r.is_none()) {
                     return Err("poe.ninja: no unique prices".to_string());
                 }
                 let mut map = HashMap::new();
-                for d_opt in results.into_iter().flatten() {
-                    if let Some(lines) = d_opt.get("lines").and_then(|x| x.as_array()) {
-                        for ln in lines {
-                            let (Some(nm), Some(bt)) = (
-                                ln.get("name").and_then(|x| x.as_str()),
-                                ln.get("baseType").and_then(|x| x.as_str()),
-                            ) else {
-                                continue;
-                            };
-                            map.insert(
-                                format!("{nm}|{bt}"),
-                                UniquePriceInfo {
-                                    divine: ln.get("primaryValue").and_then(|x| x.as_f64()),
-                                    listings: ln.get("listingCount").and_then(|x| x.as_i64()),
-                                    change: ln
-                                        .get("sparkLine")
-                                        .and_then(|s| s.get("totalChange"))
-                                        .and_then(|x| x.as_f64()),
-                                    icon: ln
-                                        .get("icon")
-                                        .and_then(|x| x.as_str())
-                                        .map(|s| s.to_string()),
-                                    flavour: ln
-                                        .get("flavourText")
-                                        .and_then(|x| x.as_str())
-                                        .map(|s| s.to_string()),
-                                },
-                            );
-                        }
+                for raw in results.into_iter().flatten() {
+                    let Ok(d) = serde_json::from_slice::<NinjaUniqueOverview>(&raw) else {
+                        continue;
+                    };
+                    for ln in d.lines {
+                        let (Some(nm), Some(bt)) = (ln.name, ln.base_type) else {
+                            continue;
+                        };
+                        map.insert(
+                            format!("{nm}|{bt}"),
+                            UniquePriceInfo {
+                                divine: ln.primary_value,
+                                listings: ln.listing_count,
+                                change: ln.spark_line.and_then(|s| s.total_change),
+                                icon: ln.icon,
+                                flavour: ln.flavour_text,
+                            },
+                        );
                     }
                 }
                 *self.uniques.write().await = UniquesState {
@@ -736,4 +798,78 @@ where
         }
     }
     out
+}
+
+#[derive(Deserialize)]
+struct NinjaExchangeOverview {
+    #[serde(default)]
+    lines: Vec<NinjaExchangeLine>,
+    #[serde(default)]
+    items: Vec<NinjaExchangeItem>,
+    core: Option<NinjaExchangeCore>,
+}
+
+#[derive(Deserialize)]
+struct NinjaExchangeCore {
+    #[serde(default)]
+    items: Vec<NinjaExchangeItem>,
+    rates: Option<NinjaCoreRates>,
+}
+
+#[derive(Deserialize)]
+struct NinjaCoreRates {
+    chaos: Option<f64>,
+    exalted: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct NinjaExchangeItem {
+    id: Option<String>,
+    name: Option<String>,
+    image: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NinjaExchangeLine {
+    id: Option<String>,
+    #[serde(rename = "primaryValue")]
+    primary_value: Option<f64>,
+    #[serde(rename = "volumePrimaryValue")]
+    volume_primary_value: Option<f64>,
+    sparkline: Option<NinjaSparkline>,
+}
+
+#[derive(Deserialize)]
+struct NinjaSparkline {
+    data: Option<Vec<Option<f64>>>,
+    #[serde(rename = "totalChange")]
+    total_change: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct NinjaUniqueOverview {
+    #[serde(default)]
+    lines: Vec<NinjaUniqueLine>,
+}
+
+#[derive(Deserialize)]
+struct NinjaUniqueLine {
+    name: Option<String>,
+    #[serde(rename = "baseType")]
+    base_type: Option<String>,
+    #[serde(rename = "primaryValue")]
+    primary_value: Option<f64>,
+    #[serde(rename = "listingCount")]
+    listing_count: Option<i64>,
+    #[serde(rename = "sparkLine")]
+    spark_line: Option<NinjaUniqueSpark>,
+    icon: Option<String>,
+    #[serde(rename = "flavourText")]
+    flavour_text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NinjaUniqueSpark {
+    #[serde(rename = "totalChange")]
+    total_change: Option<f64>,
 }

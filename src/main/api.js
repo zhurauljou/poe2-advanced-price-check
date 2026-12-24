@@ -260,7 +260,7 @@ async function fetchNinja(league) {
       if (!it) continue;
       const row = {
         id: ln.id, name: it.name, category: NINJA_TYPES[i],
-        image: it.image ? `https://web.poecdn.com${it.image}` : null,
+        image: it.image ? (/^https?:\/\//.test(it.image) ? it.image : `https://web.poecdn.com${it.image}`) : null,
         divine: ln.primaryValue, volume: ln.volumePrimaryValue,
         change: ln.sparkline ? ln.sparkline.totalChange : null,
         spark: ln.sparkline ? ln.sparkline.data : null,

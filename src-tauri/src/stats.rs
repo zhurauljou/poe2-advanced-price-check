@@ -1,63 +1,306 @@
 use crate::parser::ParsedItem;
 use crate::weights::is_local_class;
-use once_cell::sync::Lazy;
-use regex::Regex;
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::fmt;
+use std::sync::Arc;
 
-static NUM_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[+-]?\d+(?:\.\d+)?").unwrap());
-static VARIANT_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r" \((Local|Jewel)\)$").unwrap());
-static LOCAL_TAG_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r" \((Local|На предмете)\)$").unwrap());
-static PAREN_END_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(.*\S) \(([^()]+)\)$").unwrap());
-static RANGE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"([^\s(])\([^()\s]+-[^()\s]+\)").unwrap());
-static NUM_WITH_RANGE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[+-]?\d+(?:\.\d+)?(?:\([^()\s]+-[^()\s]+\))?").unwrap());
-static TPL_NUM_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"#|[+-]?\d+(?:\.\d+)?").unwrap());
-static HASH_PLACEHOLDER: Lazy<Regex> = Lazy::new(|| Regex::new(r"(\+?)#").unwrap());
-static FORGED_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^Forged by the (\w+) of Aldur$").unwrap());
-static VARIANT_ID_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^(explicit|crafted|fractured|desecrated)\.(.+)$").unwrap());
-static REDUCED_WORD: Lazy<Regex> = Lazy::new(|| Regex::new(r"\bincreased\b").unwrap());
-static LESS_WORD: Lazy<Regex> = Lazy::new(|| Regex::new(r"\bmore\b").unwrap());
+#[inline]
+fn intern_group(g: &str) -> Cow<'static, str> {
+    match g {
+        "explicit" => Cow::Borrowed("explicit"),
+        "implicit" => Cow::Borrowed("implicit"),
+        "enchant" => Cow::Borrowed("enchant"),
+        "rune" => Cow::Borrowed("rune"),
+        "crafted" => Cow::Borrowed("crafted"),
+        "fractured" => Cow::Borrowed("fractured"),
+        "desecrated" => Cow::Borrowed("desecrated"),
+        "pseudo" => Cow::Borrowed("pseudo"),
+        "sanctum" => Cow::Borrowed("sanctum"),
+        "skill" => Cow::Borrowed("skill"),
+        other => Cow::Owned(other.to_string()),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatVariant {
+    None,
+    Local,
+    Jewel,
+}
+
+#[inline]
+fn strip_variant_en(s: &str) -> (&str, StatVariant) {
+    if let Some(head) = s.strip_suffix(" (Local)") {
+        (head, StatVariant::Local)
+    } else if let Some(head) = s.strip_suffix(" (Jewel)") {
+        (head, StatVariant::Jewel)
+    } else {
+        (s, StatVariant::None)
+    }
+}
+
+#[inline]
+fn strip_variant_local(s: &str) -> (&str, StatVariant) {
+    if let Some(head) = s.strip_suffix(" (Local)") {
+        (head, StatVariant::Local)
+    } else if let Some(head) = s.strip_suffix(" (На предмете)") {
+        (head, StatVariant::Local)
+    } else {
+        (s, StatVariant::None)
+    }
+}
+
+#[inline]
+fn strip_variant_any_en(s: &str) -> &str {
+    strip_variant_en(s).0
+}
+
+#[inline]
+fn strip_variant_any_local(s: &str) -> &str {
+    strip_variant_local(s).0
+}
+
+#[inline]
+fn paren_end_prefix(s: &str) -> Option<&str> {
+    let body = s.strip_suffix(')')?;
+    let open = body.rfind(" (")?;
+    if open == 0 {
+        return None;
+    }
+    let inner = &body[open + 2..];
+    if inner.contains('(') || inner.contains(')') {
+        return None;
+    }
+    Some(&body[..open])
+}
+
+#[inline]
+fn variant_of(item_class: &str) -> StatVariant {
+    if item_class == "Jewels" {
+        StatVariant::Jewel
+    } else if is_local_class(item_class) {
+        StatVariant::Local
+    } else {
+        StatVariant::None
+    }
+}
+
+#[inline]
+fn parse_signed_number_end(bytes: &[u8], start: usize) -> Option<(usize, bool, bool)> {
+    let n = bytes.len();
+    let mut i = start;
+    let mut neg = false;
+    let mut has_sign = false;
+    if i < n && (bytes[i] == b'+' || bytes[i] == b'-') {
+        has_sign = true;
+        neg = bytes[i] == b'-';
+        i += 1;
+    }
+    let digit_start = i;
+    while i < n && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == digit_start {
+        return None;
+    }
+    let mut has_dot = false;
+    if i + 1 < n && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+        has_dot = true;
+        i += 1;
+        while i < n && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    let _ = (neg, has_sign);
+    Some((i, has_dot, has_sign))
+}
+
+/// Fused single-pass normalization + numeric average computation.
+/// Produces the exact same normalized string as:
+/// `NUM_RE.replace_all(s, "#").replace("+#", "#").trim()`
+/// and returns the average of all matched numbers (or `None` if there were none).
+pub fn norm_and_avg_into(s: &str, out: &mut String) -> Option<f64> {
+    let trimmed = s.trim();
+    out.clear();
+    let bytes = trimmed.as_bytes();
+    let n = bytes.len();
+    let mut sum = 0.0_f64;
+    let mut count = 0u32;
+    let mut chunk_start = 0usize;
+    let mut i = 0usize;
+
+    while i < n {
+        let b = bytes[i];
+        if b == b'#' && (i > chunk_start && bytes[i - 1] == b'+' || (i == chunk_start && out.ends_with('+'))) {
+            if i > chunk_start {
+                out.push_str(&trimmed[chunk_start..i - 1]);
+            } else {
+                out.pop();
+            }
+            out.push('#');
+            i += 1;
+            chunk_start = i;
+            continue;
+        }
+        let maybe_num = b.is_ascii_digit()
+            || ((b == b'+' || b == b'-') && i + 1 < n && bytes[i + 1].is_ascii_digit());
+        if maybe_num {
+            if let Some((end, has_dot, has_sign)) = parse_signed_number_end(bytes, i) {
+                let mut flush_end = i;
+                // Collapse `+#` (which happens on `++5` after replacing `+5` with `#`).
+                if flush_end > chunk_start && bytes[flush_end - 1] == b'+' {
+                    flush_end -= 1;
+                }
+                if flush_end > chunk_start {
+                    out.push_str(&trimmed[chunk_start..flush_end]);
+                } else if flush_end == chunk_start && out.ends_with('+') {
+                    out.pop();
+                }
+                out.push('#');
+
+                // Fast integer path for numbers up to 15 digits.
+                let digit_len = end - i - usize::from(has_sign);
+                let val = if !has_dot && digit_len <= 15 {
+                    let mut acc: i64 = 0;
+                    let dstart = i + usize::from(has_sign);
+                    for &d in &bytes[dstart..end] {
+                        acc = acc * 10 + (d - b'0') as i64;
+                    }
+                    if bytes[i] == b'-' {
+                        -(acc as f64)
+                    } else {
+                        acc as f64
+                    }
+                } else {
+                    trimmed[i..end].parse::<f64>().unwrap_or(0.0)
+                };
+                sum += val;
+                count += 1;
+                i = end;
+                chunk_start = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if chunk_start < n {
+        out.push_str(&trimmed[chunk_start..n]);
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(sum / count as f64)
+    }
+}
+
+/// Fused single-pass normalization without numeric parsing (for index building).
+pub fn norm_into(s: &str, out: &mut String) {
+    let trimmed = s.trim();
+    out.clear();
+    let bytes = trimmed.as_bytes();
+    let n = bytes.len();
+    let mut chunk_start = 0usize;
+    let mut i = 0usize;
+
+    while i < n {
+        let b = bytes[i];
+        if b == b'#' && (i > chunk_start && bytes[i - 1] == b'+' || (i == chunk_start && out.ends_with('+'))) {
+            if i > chunk_start {
+                out.push_str(&trimmed[chunk_start..i - 1]);
+            } else {
+                out.pop();
+            }
+            out.push('#');
+            i += 1;
+            chunk_start = i;
+            continue;
+        }
+        let maybe_num = b.is_ascii_digit()
+            || ((b == b'+' || b == b'-') && i + 1 < n && bytes[i + 1].is_ascii_digit());
+        if maybe_num {
+            if let Some((end, _, _)) = parse_signed_number_end(bytes, i) {
+                let mut flush_end = i;
+                if flush_end > chunk_start && bytes[flush_end - 1] == b'+' {
+                    flush_end -= 1;
+                }
+                if flush_end > chunk_start {
+                    out.push_str(&trimmed[chunk_start..flush_end]);
+                } else if flush_end == chunk_start && out.ends_with('+') {
+                    out.pop();
+                }
+                out.push('#');
+                i = end;
+                chunk_start = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if chunk_start < n {
+        out.push_str(&trimmed[chunk_start..n]);
+    }
+}
 
 pub fn norm(s: &str) -> String {
-    NUM_RE
-        .replace_all(s, "#")
-        .replace("+#", "#")
-        .trim()
-        .to_string()
+    let mut out = String::with_capacity(s.len());
+    norm_into(s, &mut out);
+    out
 }
 
 #[allow(dead_code)]
 pub fn template_key(s: &str) -> String {
-    VARIANT_RE
-        .replace(s, "")
-        .replace("+#", "#")
-        .to_lowercase()
+    strip_variant_any_en(s).replace("+#", "#").to_lowercase()
 }
 
-fn variant_of(item_class: &str) -> Option<&'static str> {
-    if item_class == "Jewels" {
-        Some("Jewel")
-    } else if is_local_class(item_class) {
-        Some("Local")
+#[inline]
+fn forged_index_from_word(word: &str) -> Option<usize> {
+    match word {
+        "Breath" => Some(0),   // Cold
+        "Passion" => Some(1),  // Fire
+        "Ire" => Some(2),      // Lightning
+        "Betrayal" => Some(3), // Chaos
+        _ => None,
+    }
+}
+
+#[inline]
+fn forged_word(text: &str) -> Option<&str> {
+    let mid = text
+        .strip_prefix("Forged by the ")
+        .and_then(|r| r.strip_suffix(" of Aldur"))?;
+    if !mid.is_empty() && mid.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        Some(mid)
     } else {
         None
     }
 }
 
+#[inline]
+fn has_flip_word(s: &str) -> bool {
+    s.contains(" reduced ")
+        || s.contains(" less ")
+        || s.contains(" уменьшение ")
+        || s.contains(" снижение ")
+        || s.contains(" меньше")
+}
+
+#[inline]
+fn first_line(s: &str) -> &str {
+    s.split_once('\n').map_or(s, |(h, _)| h)
+}
+
 #[derive(Debug, Clone)]
 pub struct StatCandidate {
-    pub id: String,
-    pub group: String,
-    pub text: String,
-    pub local: String,
-    pub variant: Option<String>,
+    pub id: Arc<str>,
+    pub group: Cow<'static, str>,
+    pub text: Arc<str>,
+    pub local: Arc<str>,
+    pub variant: StatVariant,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -95,21 +338,6 @@ pub struct MatchedMod {
     pub tiers: Option<Vec<Option<u32>>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct TradeStatsJson {
-    result: Vec<TradeStatGroup>,
-}
-#[derive(Debug, Deserialize)]
-struct TradeStatGroup {
-    id: String,
-    entries: Vec<TradeStatEntry>,
-}
-#[derive(Debug, Deserialize)]
-struct TradeStatEntry {
-    id: String,
-    text: String,
-}
-
 pub struct LookupResult<'a> {
     pub cands: &'a [StatCandidate],
     pub value: Option<f64>,
@@ -118,111 +346,332 @@ pub struct LookupResult<'a> {
 
 #[derive(Default)]
 pub struct StatsIndex {
-    index: HashMap<String, Vec<StatCandidate>>,
-    local_index: Option<HashMap<String, Vec<StatCandidate>>>,
-    en_by_id: HashMap<String, String>,
-    by_base_id: HashMap<String, Vec<(i64, String, String)>>, // base_id -> [(num, full_id, text)]
+    index: FxHashMap<String, Vec<StatCandidate>>,
+    local_index: Option<FxHashMap<String, Vec<StatCandidate>>>,
+    en_by_id: FxHashMap<Arc<str>, Arc<str>>,
+    by_base_id: FxHashMap<String, Vec<(i64, Arc<str>, Arc<str>)>>,
+    multiline_first: FxHashSet<String>,
+    local_multiline_first: FxHashSet<String>,
+    forged_runes: [Option<StatCandidate>; 4],
 }
 
 impl StatsIndex {
-    pub fn build(&mut self, json: &serde_json::Value) -> bool {
-        let Ok(parsed) = serde_json::from_value::<TradeStatsJson>(json.clone()) else {
-            return false;
-        };
+    fn clear_en(&mut self) {
         self.index.clear();
         self.en_by_id.clear();
         self.by_base_id.clear();
+        self.multiline_first.clear();
+        self.forged_runes = [None, None, None, None];
+    }
 
-        let mut extra: HashMap<String, Vec<StatCandidate>> = HashMap::new();
-        for g in parsed.result {
-            for e in g.entries {
-                let variant = VARIANT_RE.captures(&e.text).map(|c| c[1].to_string());
-                let stripped = VARIANT_RE.replace(&e.text, "").into_owned();
-                let key = norm(&stripped);
-                let cand = StatCandidate {
-                    id: e.id.clone(),
-                    group: g.id.clone(),
-                    text: e.text.clone(),
-                    local: e.text.clone(),
-                    variant,
-                };
-                self.en_by_id.insert(e.id.clone(), e.text.clone());
-                if let Some((base, num_s)) = e.id.split_once('|') {
-                    if let Ok(n) = num_s.parse::<i64>() {
-                        self.by_base_id
-                            .entry(base.to_string())
-                            .or_default()
-                            .push((n, e.id.clone(), e.text.clone()));
-                    }
+    fn insert_en_entry(
+        &mut self,
+        extra: &mut FxHashMap<String, Vec<StatCandidate>>,
+        group: &Cow<'static, str>,
+        eid: String,
+        etext: String,
+        norm_buf: &mut String,
+    ) {
+        let id: Arc<str> = Arc::from(eid);
+        let text: Arc<str> = Arc::from(etext);
+        let (stripped, variant) = strip_variant_en(&text);
+        norm_into(stripped, norm_buf);
+        let key = norm_buf.clone();
+        if let Some((first, _)) = key.split_once('\n') {
+            self.multiline_first.insert(first.to_string());
+        }
+        let cand = StatCandidate {
+            id: id.clone(),
+            group: group.clone(),
+            text: text.clone(),
+            local: text.clone(),
+            variant,
+        };
+        if group == "rune" {
+            for (slot, needle) in [
+                (0usize, "equivalent Cold modifiers"),
+                (1usize, "equivalent Fire modifiers"),
+                (2usize, "equivalent Lightning modifiers"),
+                (3usize, "equivalent Chaos modifiers"),
+            ] {
+                if self.forged_runes[slot].is_none() && text.contains(needle) {
+                    self.forged_runes[slot] = Some(cand.clone());
                 }
-                if let Some(m) = PAREN_END_RE.captures(&e.text) {
-                    if !VARIANT_RE.is_match(&e.text) {
-                        let k = norm(&m[1]);
-                        extra.entry(k).or_default().push(cand.clone());
-                    }
-                }
-                if e.text.contains(" an additional ") {
-                    let k = norm(&e.text.replace(" an additional ", " # additional "));
-                    extra.entry(k).or_default().push(cand.clone());
-                }
-                self.index.entry(key).or_default().push(cand);
             }
         }
+        self.en_by_id.insert(id.clone(), text.clone());
+        if let Some((base, num_s)) = id.split_once('|') {
+            if let Ok(n) = num_s.parse::<i64>() {
+                self.by_base_id
+                    .entry(base.to_string())
+                    .or_default()
+                    .push((n, id, text.clone()));
+            }
+        }
+        if variant == StatVariant::None {
+            if let Some(pfx) = paren_end_prefix(&text) {
+                norm_into(pfx, norm_buf);
+                let k = norm_buf.clone();
+                if let Some((first, _)) = k.split_once('\n') {
+                    self.multiline_first.insert(first.to_string());
+                }
+                extra.entry(k).or_default().push(cand.clone());
+            }
+        }
+        if text.contains(" an additional ") {
+            let alt = text.replace(" an additional ", " # additional ");
+            norm_into(&alt, norm_buf);
+            let k = norm_buf.clone();
+            if let Some((first, _)) = k.split_once('\n') {
+                self.multiline_first.insert(first.to_string());
+            }
+            extra.entry(k).or_default().push(cand.clone());
+        }
+        self.index.entry(key).or_default().push(cand);
+    }
+
+    fn finish_en(&mut self, extra: FxHashMap<String, Vec<StatCandidate>>) {
         for (k, v) in extra {
             self.index.entry(k).or_insert(v);
         }
+    }
+
+    fn insert_local_entry(
+        idx: &mut FxHashMap<String, Vec<StatCandidate>>,
+        multiline_first: &mut FxHashSet<String>,
+        en_by_id: &FxHashMap<Arc<str>, Arc<str>>,
+        group: &Cow<'static, str>,
+        eid: String,
+        etext: String,
+        norm_buf: &mut String,
+    ) {
+        let id: Arc<str> = Arc::from(eid);
+        let local: Arc<str> = Arc::from(etext);
+        let (stripped, variant) = strip_variant_local(&local);
+        norm_into(stripped, norm_buf);
+        let key = norm_buf.clone();
+        if let Some((first, _)) = key.split_once('\n') {
+            multiline_first.insert(first.to_string());
+        }
+        let en_text = en_by_id.get(&id).cloned().unwrap_or_else(|| local.clone());
+        idx.entry(key).or_default().push(StatCandidate {
+            id,
+            group: group.clone(),
+            text: en_text,
+            local,
+            variant,
+        });
+    }
+
+    /// Streaming zero-DOM parser for trade `stats.json` bytes.
+    pub fn build_from_bytes(&mut self, bytes: &[u8]) -> bool {
+        self.clear_en();
+        let mut extra: FxHashMap<String, Vec<StatCandidate>> = FxHashMap::default();
+        let mut norm_buf = String::with_capacity(128);
+        let mut de = serde_json::Deserializer::from_slice(bytes);
+        let seed = StatsRootSeed {
+            stats: self,
+            extra: &mut extra,
+            norm_buf: &mut norm_buf,
+            is_local: false,
+            local_map: None,
+        };
+        if seed.deserialize(&mut de).is_err() {
+            return false;
+        }
+        self.finish_en(extra);
+        true
+    }
+
+    /// Streaming zero-DOM parser for localized `stats.json` bytes.
+    pub fn build_local_from_bytes(&mut self, bytes: &[u8]) -> bool {
+        let mut idx: FxHashMap<String, Vec<StatCandidate>> = FxHashMap::default();
+        let mut extra: FxHashMap<String, Vec<StatCandidate>> = FxHashMap::default();
+        let mut norm_buf = String::with_capacity(128);
+        self.local_multiline_first.clear();
+        let mut de = serde_json::Deserializer::from_slice(bytes);
+        let seed = StatsRootSeed {
+            stats: self,
+            extra: &mut extra,
+            norm_buf: &mut norm_buf,
+            is_local: true,
+            local_map: Some(&mut idx),
+        };
+        if seed.deserialize(&mut de).is_err() {
+            return false;
+        }
+        self.local_index = Some(idx);
+        true
+    }
+
+    /// Streaming zero-DOM parser for `{ "en": { "result": [...] }, "ru": { "result": [...] } }`.
+    pub fn build_sample_from_bytes(&mut self, bytes: &[u8]) -> bool {
+        self.clear_en();
+        self.local_index = None;
+        self.local_multiline_first.clear();
+        let mut extra: FxHashMap<String, Vec<StatCandidate>> = FxHashMap::default();
+        let mut norm_buf = String::with_capacity(128);
+        let mut de = serde_json::Deserializer::from_slice(bytes);
+
+        struct SampleSeed<'a> {
+            stats: &'a mut StatsIndex,
+            extra: &'a mut FxHashMap<String, Vec<StatCandidate>>,
+            norm_buf: &'a mut String,
+        }
+
+        impl<'de, 'a> DeserializeSeed<'de> for SampleSeed<'a> {
+            type Value = ();
+            fn deserialize<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<(), D::Error> {
+                deserializer.deserialize_map(self)
+            }
+        }
+
+        impl<'de, 'a> Visitor<'de> for SampleSeed<'a> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("sample stats object with en/ru")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                let mut local_map: Option<FxHashMap<String, Vec<StatCandidate>>> = None;
+                let mut has_ru = false;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "en" => {
+                            let seed = StatsRootSeed {
+                                stats: self.stats,
+                                extra: self.extra,
+                                norm_buf: self.norm_buf,
+                                is_local: false,
+                                local_map: None,
+                            };
+                            map.next_value_seed(seed)?;
+                        }
+                        "ru" => {
+                            has_ru = true;
+                            let lm = local_map.get_or_insert_with(FxHashMap::default);
+                            let seed = StatsRootSeed {
+                                stats: self.stats,
+                                extra: self.extra,
+                                norm_buf: self.norm_buf,
+                                is_local: true,
+                                local_map: Some(lm),
+                            };
+                            map.next_value_seed(seed)?;
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                if has_ru {
+                    self.stats.local_index = local_map;
+                }
+                Ok(())
+            }
+        }
+
+        let seed = SampleSeed {
+            stats: self,
+            extra: &mut extra,
+            norm_buf: &mut norm_buf,
+        };
+        if seed.deserialize(&mut de).is_err() {
+            return false;
+        }
+        self.finish_en(extra);
+        true
+    }
+
+    pub fn build(&mut self, json: &serde_json::Value) -> bool {
+        let Some(groups) = json.get("result").and_then(|v| v.as_array()) else {
+            return false;
+        };
+        self.clear_en();
+        let mut extra: FxHashMap<String, Vec<StatCandidate>> = FxHashMap::default();
+        let mut norm_buf = String::with_capacity(128);
+        for g in groups {
+            let gid = g.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let group = intern_group(gid);
+            if let Some(entries) = g.get("entries").and_then(|x| x.as_array()) {
+                for e in entries {
+                    let (Some(eid), Some(etext)) = (
+                        e.get("id").and_then(|x| x.as_str()),
+                        e.get("text").and_then(|x| x.as_str()),
+                    ) else {
+                        continue;
+                    };
+                    self.insert_en_entry(
+                        &mut extra,
+                        &group,
+                        eid.to_string(),
+                        etext.to_string(),
+                        &mut norm_buf,
+                    );
+                }
+            }
+        }
+        self.finish_en(extra);
         true
     }
 
     pub fn build_local(&mut self, json: Option<&serde_json::Value>) {
         let Some(val) = json else {
             self.local_index = None;
+            self.local_multiline_first.clear();
             return;
         };
-        let Ok(parsed) = serde_json::from_value::<TradeStatsJson>(val.clone()) else {
+        let Some(groups) = val.get("result").and_then(|v| v.as_array()) else {
             return;
         };
-        let mut idx: HashMap<String, Vec<StatCandidate>> = HashMap::new();
-        for g in parsed.result {
-            for e in g.entries {
-                let variant = if LOCAL_TAG_RE.is_match(&e.text) {
-                    Some("Local".to_string())
-                } else {
-                    None
-                };
-                let stripped = LOCAL_TAG_RE.replace(&e.text, "").into_owned();
-                let key = norm(&stripped);
-                let en_text = self
-                    .en_by_id
-                    .get(&e.id)
-                    .cloned()
-                    .unwrap_or_else(|| e.text.clone());
-                idx.entry(key).or_default().push(StatCandidate {
-                    id: e.id,
-                    group: g.id.clone(),
-                    text: en_text,
-                    local: e.text,
-                    variant,
-                });
+        let mut idx: FxHashMap<String, Vec<StatCandidate>> = FxHashMap::default();
+        self.local_multiline_first.clear();
+        let mut norm_buf = String::with_capacity(128);
+        for g in groups {
+            let gid = g.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let group = intern_group(gid);
+            if let Some(entries) = g.get("entries").and_then(|x| x.as_array()) {
+                for e in entries {
+                    let (Some(eid), Some(etext)) = (
+                        e.get("id").and_then(|x| x.as_str()),
+                        e.get("text").and_then(|x| x.as_str()),
+                    ) else {
+                        continue;
+                    };
+                    Self::insert_local_entry(
+                        &mut idx,
+                        &mut self.local_multiline_first,
+                        &self.en_by_id,
+                        &group,
+                        eid.to_string(),
+                        etext.to_string(),
+                        &mut norm_buf,
+                    );
+                }
             }
         }
         self.local_index = Some(idx);
     }
 
-    fn lookup_in<'a>(
-        idx: &'a HashMap<String, Vec<StatCandidate>>,
-        text: &str,
+    #[inline]
+    fn could_start_multiline(&self, norm_first_line: &str) -> bool {
+        self.multiline_first.contains(norm_first_line)
+            || (!self.local_multiline_first.is_empty()
+                && self.local_multiline_first.contains(norm_first_line))
+    }
+
+    fn lookup_pre_norm<'a>(
+        idx: &'a FxHashMap<String, Vec<StatCandidate>>,
+        k: &str,
+        value: Option<f64>,
     ) -> Option<LookupResult<'a>> {
-        let values: Vec<f64> = NUM_RE
-            .find_iter(text)
-            .filter_map(|m| m.as_str().parse::<f64>().ok())
-            .collect();
-        let k = norm(text);
-        let mut cands = idx.get(&k).or_else(|| {
-            k.strip_suffix('s').and_then(|s| idx.get(s))
-        });
+        let mut cands = idx
+            .get(k)
+            .or_else(|| k.strip_suffix('s').and_then(|s| idx.get(s)));
         let mut sign = 1.0_f64;
-        if cands.is_none() {
+        if cands.is_none() && has_flip_word(k) {
             for (a, b) in [
                 (" reduced ", " increased "),
                 (" less ", " more "),
@@ -230,8 +679,8 @@ impl StatsIndex {
                 (" снижение ", " повышение "),
                 (" меньше", " больше"),
             ] {
-                if text.contains(a) {
-                    let alt = norm(&text.replace(a, b));
+                if k.contains(a) {
+                    let alt = k.replace(a, b);
                     if let Some(found) = idx.get(&alt) {
                         cands = Some(found);
                         sign = -1.0;
@@ -241,67 +690,93 @@ impl StatsIndex {
             }
         }
         let cands = cands?;
-        let value = if values.is_empty() {
-            None
-        } else {
-            Some(sign * values.iter().sum::<f64>() / values.len() as f64)
-        };
+        let val = value.map(|v| sign * v);
         Some(LookupResult {
             cands,
-            value,
+            value: val,
             flipped: sign < 0.0,
         })
     }
 
-    fn lookup_any(&self, text: &str) -> Option<LookupResult<'_>> {
+    fn lookup_in<'a>(
+        idx: &'a FxHashMap<String, Vec<StatCandidate>>,
+        text: &str,
+        norm_buf: &mut String,
+    ) -> Option<LookupResult<'a>> {
+        let value = norm_and_avg_into(text, norm_buf);
+        Self::lookup_pre_norm(idx, norm_buf, value)
+    }
+
+    #[inline]
+    fn lookup_any_pre_norm(&self, k: &str, value: Option<f64>) -> Option<LookupResult<'_>> {
         if let Some(ref li) = self.local_index {
-            if let Some(r) = Self::lookup_in(li, text) {
+            if let Some(r) = Self::lookup_pre_norm(li, k, value) {
                 return Some(r);
             }
         }
-        Self::lookup_in(&self.index, text)
+        Self::lookup_pre_norm(&self.index, k, value)
+    }
+
+    #[inline]
+    fn lookup_any(&self, text: &str, norm_buf: &mut String) -> Option<LookupResult<'_>> {
+        let value = norm_and_avg_into(text, norm_buf);
+        self.lookup_any_pre_norm(norm_buf, value)
     }
 
     pub fn local_to_english(&self, text: &str) -> Option<String> {
         let li = self.local_index.as_ref()?;
-        let cleaned = RANGE_RE.replace_all(text, "$1");
-        let m = Self::lookup_in(li, &cleaned)?;
+        let cleaned = strip_value_ranges_local(text);
+        let mut norm_buf = String::with_capacity(cleaned.len());
+        let m = Self::lookup_in(li, &cleaned, &mut norm_buf)?;
         let c = m
             .cands
             .iter()
             .find(|x| x.group == "explicit" && self.en_by_id.contains_key(&x.id))
             .or_else(|| m.cands.iter().find(|x| self.en_by_id.contains_key(&x.id)))?;
-        let mut en = VARIANT_RE.replace(&self.en_by_id[&c.id], "").into_owned();
+        let mut en = strip_variant_any_en(&self.en_by_id[&c.id]).to_string();
         if m.flipped {
-            en = REDUCED_WORD.replace(&en, "reduced").into_owned();
-            en = LESS_WORD.replace(&en, "less").into_owned();
+            en = replace_word_once(&en, "increased", "reduced");
+            en = replace_word_once(&en, "more", "less");
         }
-        let local_clean = LOCAL_TAG_RE.replace(&c.local, "");
-        let tpl: Vec<&str> = TPL_NUM_RE.find_iter(&local_clean).map(|x| x.as_str()).collect();
-        let nums: Vec<&str> = NUM_WITH_RANGE_RE.find_iter(text).map(|x| x.as_str()).collect();
+        let local_clean = strip_variant_any_local(&c.local);
+        let tpl = extract_tpl_tokens(local_clean);
+        let nums = extract_nums_with_ranges(text);
         let vals: Vec<&str> = nums
             .into_iter()
             .enumerate()
             .filter(|(i, _)| tpl.get(*i).map_or(true, |t| *t == "#"))
             .map(|(_, v)| v)
             .collect();
-        let mut i = 0;
-        let out = HASH_PLACEHOLDER.replace_all(&en, |caps: &regex::Captures| {
-            let plus = &caps[1];
-            if let Some(&v) = vals.get(i) {
-                i += 1;
-                if !plus.is_empty() && !v.starts_with('+') && !v.starts_with('-') {
-                    format!("+{v}")
+        let mut out = String::with_capacity(en.len() + 16);
+        let mut vi = 0usize;
+        let bytes = en.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let has_plus = bytes[i] == b'+' && i + 1 < bytes.len() && bytes[i + 1] == b'#';
+            if has_plus || bytes[i] == b'#' {
+                if let Some(&v) = vals.get(vi) {
+                    vi += 1;
+                    if has_plus && !v.starts_with('+') && !v.starts_with('-') {
+                        out.push('+');
+                    }
+                    out.push_str(v);
                 } else {
-                    v.to_string()
+                    if has_plus {
+                        out.push('+');
+                    }
+                    out.push('#');
                 }
+                i += if has_plus { 2 } else { 1 };
             } else {
-                caps[0].to_string()
+                let ch = en[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
             }
-        });
-        Some(out.into_owned())
+        }
+        Some(out)
     }
 
+    #[inline]
     fn tag_group(tag: &str) -> &'static str {
         match tag {
             "implicit" | "corrupted" => "implicit",
@@ -314,48 +789,42 @@ impl StatsIndex {
         }
     }
 
+    /// Zero-allocation candidate picker.
+    #[inline]
     fn pick<'a>(
         cands: &'a [StatCandidate],
         tag: &str,
-        variant: Option<&str>,
+        variant: StatVariant,
     ) -> Option<&'a StatCandidate> {
         let group = Self::tag_group(tag);
-        let mut pool: Vec<&StatCandidate> = cands.iter().filter(|c| c.group == group).collect();
-        if tag == "corrupted" {
-            let ench: Vec<&StatCandidate> =
-                cands.iter().filter(|c| c.group == "enchant").collect();
-            if !ench.is_empty() {
-                pool = ench;
+        let target_group = if tag == "corrupted" && cands.iter().any(|c| c.group == "enchant") {
+            "enchant"
+        } else if cands.iter().any(|c| c.group == group) {
+            group
+        } else if cands.iter().any(|c| c.group == "explicit") {
+            "explicit"
+        } else {
+            return None;
+        };
+        let mut first: Option<&'a StatCandidate> = None;
+        for c in cands {
+            if c.group == target_group {
+                if c.variant == variant {
+                    return Some(c);
+                }
+                if first.is_none() {
+                    first = Some(c);
+                }
             }
         }
-        if pool.is_empty() {
-            pool = cands.iter().filter(|c| c.group == "explicit").collect();
-        }
-        if pool.is_empty() {
-            return None;
-        }
-        pool.iter()
-            .copied()
-            .find(|c| c.variant.as_deref() == variant)
-            .or_else(|| pool.first().copied())
+        first
     }
 
+    #[inline]
     fn forged(&self, text: &str) -> Option<&StatCandidate> {
-        let m = FORGED_RE.captures(text)?;
-        let el = match &m[1] {
-            "Breath" => "Cold",
-            "Passion" => "Fire",
-            "Ire" => "Lightning",
-            "Betrayal" => "Chaos",
-            _ => return None,
-        };
-        let needle = format!("equivalent {el} modifiers");
-        for list in self.index.values() {
-            if let Some(c) = list.iter().find(|c| c.group == "rune" && c.text.contains(&needle)) {
-                return Some(c);
-            }
-        }
-        None
+        let w = forged_word(text)?;
+        let slot = forged_index_from_word(w)?;
+        self.forged_runes[slot].as_ref()
     }
 
     pub fn match_mods(&self, item: &ParsedItem) -> Vec<MatchedMod> {
@@ -364,39 +833,57 @@ impl StatsIndex {
         }
         let local_item = variant_of(&item.item_class);
         let ls = &item.mod_lines;
-        let mut out = Vec::new();
+        let n = ls.len();
+        let mut out = Vec::with_capacity(n);
+        let mut norm_buf = String::with_capacity(128);
+        let mut join_buf = String::with_capacity(192);
+        let mut join_norm_buf = String::with_capacity(192);
         let mut i = 0;
-        while i < ls.len() {
+
+        while i < n {
             let l = &ls[i];
-            if i + 2 < ls.len() && ls[i + 1].tag == l.tag && ls[i + 2].tag == l.tag {
-                let text3 = format!("{}\n{}\n{}", l.text, ls[i + 1].text, ls[i + 2].text);
-                if let Some(joined) = self.lookup_any(&text3) {
-                    if let Some(c) = Self::pick(joined.cands, &l.tag, local_item) {
-                        out.push(MatchedMod {
-                            text: text3,
-                            tag: l.tag.clone(),
-                            tier: l.tier,
-                            stat_id: Some(c.id.clone()),
-                            template: Some(c.text.clone()),
-                            value: joined.value,
-                            range: l.range.clone(),
-                            ..Default::default()
-                        });
-                        i += 3;
-                        continue;
+            let first_avg = norm_and_avg_into(&l.text, &mut norm_buf);
+            let try_multi = i + 1 < n
+                && ls[i + 1].tag == l.tag
+                && (self.could_start_multiline(first_line(&norm_buf)) || has_flip_word(&norm_buf));
+
+            if try_multi {
+                if i + 2 < n && ls[i + 2].tag == l.tag {
+                    join_buf.clear();
+                    join_buf.push_str(&l.text);
+                    join_buf.push('\n');
+                    join_buf.push_str(&ls[i + 1].text);
+                    join_buf.push('\n');
+                    join_buf.push_str(&ls[i + 2].text);
+                    if let Some(joined) = self.lookup_any(&join_buf, &mut join_norm_buf) {
+                        if let Some(c) = Self::pick(joined.cands, &l.tag, local_item) {
+                            out.push(MatchedMod {
+                                text: join_buf.clone(),
+                                tag: l.tag.clone(),
+                                tier: l.tier,
+                                stat_id: Some(c.id.to_string()),
+                                template: Some(c.text.to_string()),
+                                value: joined.value,
+                                range: l.range.clone(),
+                                ..Default::default()
+                            });
+                            i += 3;
+                            continue;
+                        }
                     }
                 }
-            }
-            if i + 1 < ls.len() && ls[i + 1].tag == l.tag {
-                let text2 = format!("{}\n{}", l.text, ls[i + 1].text);
-                if let Some(joined) = self.lookup_any(&text2) {
+                join_buf.clear();
+                join_buf.push_str(&l.text);
+                join_buf.push('\n');
+                join_buf.push_str(&ls[i + 1].text);
+                if let Some(joined) = self.lookup_any(&join_buf, &mut join_norm_buf) {
                     if let Some(c) = Self::pick(joined.cands, &l.tag, local_item) {
                         out.push(MatchedMod {
-                            text: text2,
+                            text: join_buf.clone(),
                             tag: l.tag.clone(),
                             tier: l.tier,
-                            stat_id: Some(c.id.clone()),
-                            template: Some(c.text.clone()),
+                            stat_id: Some(c.id.to_string()),
+                            template: Some(c.text.to_string()),
                             value: joined.value,
                             range: l.range.clone(),
                             ..Default::default()
@@ -406,26 +893,30 @@ impl StatsIndex {
                     }
                 }
             }
-            if let Some(rune) = self.forged(&l.text) {
-                out.push(MatchedMod {
-                    text: l.text.clone(),
-                    tag: "rune".to_string(),
-                    stat_id: Some(rune.id.clone()),
-                    template: Some(rune.text.clone()),
-                    forged: true,
-                    ..Default::default()
-                });
-                i += 1;
-                continue;
+
+            if l.text.starts_with("Forged by the ") {
+                if let Some(rune) = self.forged(&l.text) {
+                    out.push(MatchedMod {
+                        text: l.text.clone(),
+                        tag: "rune".to_string(),
+                        stat_id: Some(rune.id.to_string()),
+                        template: Some(rune.text.to_string()),
+                        forged: true,
+                        ..Default::default()
+                    });
+                    i += 1;
+                    continue;
+                }
             }
-            if let Some(m) = self.lookup_any(&l.text) {
+
+            if let Some(m) = self.lookup_any_pre_norm(&norm_buf, first_avg) {
                 if let Some(c) = Self::pick(m.cands, &l.tag, local_item) {
                     out.push(MatchedMod {
                         text: l.text.clone(),
                         tag: l.tag.clone(),
                         tier: l.tier,
-                        stat_id: Some(c.id.clone()),
-                        template: Some(c.text.clone()),
+                        stat_id: Some(c.id.to_string()),
+                        template: Some(c.text.to_string()),
                         value: m.value,
                         range: l.range.clone(),
                         text_range: l.text_range.clone(),
@@ -436,6 +927,7 @@ impl StatsIndex {
                     continue;
                 }
             }
+
             out.push(MatchedMod {
                 text: l.text.clone(),
                 tag: l.tag.clone(),
@@ -448,8 +940,11 @@ impl StatsIndex {
     }
 
     fn merge_same(mods: Vec<MatchedMod>) -> Vec<MatchedMod> {
-        let mut out: Vec<MatchedMod> = Vec::new();
-        let mut by_id: HashMap<String, usize> = HashMap::new();
+        if mods.len() <= 1 {
+            return mods;
+        }
+        let mut out: Vec<MatchedMod> = Vec::with_capacity(mods.len());
+        let mut by_id: FxHashMap<String, usize> = FxHashMap::default();
         for m in mods {
             if let Some(ref sid) = m.stat_id {
                 if let Some(&idx) = by_id.get(sid) {
@@ -486,19 +981,22 @@ impl StatsIndex {
     }
 
     pub fn find(&self, text: &str, group: &str) -> Option<(String, Option<f64>)> {
+        let mut norm_buf = String::with_capacity(text.len());
+        let val = norm_and_avg_into(text, &mut norm_buf);
         let m = self
             .local_index
             .as_ref()
-            .and_then(|li| Self::lookup_in(li, text))
-            .or_else(|| Self::lookup_in(&self.index, text))?;
+            .and_then(|li| Self::lookup_pre_norm(li, &norm_buf, val))
+            .or_else(|| Self::lookup_pre_norm(&self.index, &norm_buf, val))?;
         let c = m.cands.iter().find(|x| x.group == group)?;
-        Some((c.id.clone(), m.value))
+        Some((c.id.to_string(), m.value))
     }
 
     pub fn stat_for(&self, text: &str, tag: &str, item_class: &str) -> Option<(String, Option<f64>)> {
-        let m = Self::lookup_in(&self.index, text)?;
+        let mut norm_buf = String::with_capacity(text.len());
+        let m = Self::lookup_in(&self.index, text, &mut norm_buf)?;
         let c = Self::pick(m.cands, tag, variant_of(item_class))?;
-        Some((c.id.clone(), m.value))
+        Some((c.id.to_string(), m.value))
     }
 
     pub fn ordinal(&self, stat_id: &str, text: &str, text_range: Option<&str>) -> Option<OrdinalInfo> {
@@ -508,8 +1006,8 @@ impl StatsIndex {
         if opts.len() < 3 {
             return None;
         }
-        let mut pre = opts[0].2.as_str();
-        let mut suf = opts[0].2.as_str();
+        let mut pre = opts[0].2.as_ref();
+        let mut suf = opts[0].2.as_ref();
         for (_, _, tx) in opts {
             while !tx.starts_with(pre) {
                 let len = pre.chars().next_back()?.len_utf8();
@@ -541,11 +1039,11 @@ impl StatsIndex {
         if !opts.iter().all(|(_, _, tx)| sizes.contains(&part(tx, pre, suf))) {
             return None;
         }
-        let by_part: HashMap<&str, i64> = opts
+        let by_part: FxHashMap<&str, i64> = opts
             .iter()
             .map(|(n, _, tx)| (part(tx, pre, suf), *n))
             .collect();
-        let cur = opts.iter().find(|(_, _, tx)| tx == text)?.0;
+        let cur = opts.iter().find(|(_, _, tx)| tx.as_ref() == text)?.0;
         let tr_body = tr.strip_suffix(suf).unwrap_or(tr);
         for (i, ch) in tr_body.char_indices() {
             if ch != '-' || i == 0 {
@@ -574,21 +1072,390 @@ impl StatsIndex {
         };
         self.by_base_id
             .get(base)
-            .map(|v| v.iter().map(|(_, id, _)| id).collect::<HashSet<_>>().len())
+            .map(|v| v.iter().map(|(_, id, _)| id).collect::<FxHashSet<_>>().len())
             .unwrap_or(0)
     }
 
     pub fn variants_of(&self, stat_id: &str) -> Vec<String> {
-        let Some(m) = VARIANT_ID_RE.captures(stat_id) else {
+        let rest = ["explicit.", "crafted.", "fractured.", "desecrated."]
+            .into_iter()
+            .find_map(|pfx| stat_id.strip_prefix(pfx));
+        let Some(rest) = rest.filter(|r| !r.is_empty()) else {
             return vec![stat_id.to_string()];
         };
-        let rest = &m[2];
         ["explicit", "crafted", "fractured", "desecrated"]
             .into_iter()
             .map(|g| format!("{g}.{rest}"))
-            .filter(|id| self.en_by_id.contains_key(id))
+            .filter(|id| self.en_by_id.contains_key(id.as_str()))
             .collect()
     }
+}
+
+// ---------- Streaming JSON Visitor ----------
+
+struct StatsRootSeed<'a> {
+    stats: &'a mut StatsIndex,
+    extra: &'a mut FxHashMap<String, Vec<StatCandidate>>,
+    norm_buf: &'a mut String,
+    is_local: bool,
+    local_map: Option<&'a mut FxHashMap<String, Vec<StatCandidate>>>,
+}
+
+impl<'de, 'a> DeserializeSeed<'de> for StatsRootSeed<'a> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de, 'a> Visitor<'de> for StatsRootSeed<'a> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("trade stats object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            if key == "result" {
+                let seed = GroupsSeed {
+                    stats: self.stats,
+                    extra: self.extra,
+                    norm_buf: self.norm_buf,
+                    is_local: self.is_local,
+                    local_map: self.local_map,
+                };
+                map.next_value_seed(seed)?;
+                return Ok(());
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct GroupsSeed<'a> {
+    stats: &'a mut StatsIndex,
+    extra: &'a mut FxHashMap<String, Vec<StatCandidate>>,
+    norm_buf: &'a mut String,
+    is_local: bool,
+    local_map: Option<&'a mut FxHashMap<String, Vec<StatCandidate>>>,
+}
+
+impl<'de, 'a> DeserializeSeed<'de> for GroupsSeed<'a> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de, 'a> Visitor<'de> for GroupsSeed<'a> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("array of stat groups")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+        loop {
+            let lm = self.local_map.as_deref_mut();
+            let seed = OneGroupSeed {
+                stats: self.stats,
+                extra: self.extra,
+                norm_buf: self.norm_buf,
+                is_local: self.is_local,
+                local_map: lm,
+            };
+            if seq.next_element_seed(seed)?.is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct StreamEntry {
+    id: Option<String>,
+    text: Option<String>,
+}
+
+struct OneGroupSeed<'a> {
+    stats: &'a mut StatsIndex,
+    extra: &'a mut FxHashMap<String, Vec<StatCandidate>>,
+    norm_buf: &'a mut String,
+    is_local: bool,
+    local_map: Option<&'a mut FxHashMap<String, Vec<StatCandidate>>>,
+}
+
+impl<'de, 'a> DeserializeSeed<'de> for OneGroupSeed<'a> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de, 'a> Visitor<'de> for OneGroupSeed<'a> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("stat group object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut group: Option<Cow<'static, str>> = None;
+        let mut deferred: Vec<(String, String)> = Vec::new();
+        let mut local_map = self.local_map;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match key.as_ref() {
+                "id" => {
+                    let id = map.next_value::<Cow<'de, str>>()?;
+                    group = Some(intern_group(&id));
+                }
+                "entries" => {
+                    if let Some(ref g) = group {
+                        let seed = EntriesSeed {
+                            stats: self.stats,
+                            extra: self.extra,
+                            norm_buf: self.norm_buf,
+                            group: g,
+                            is_local: self.is_local,
+                            local_map: local_map.as_deref_mut(),
+                        };
+                        map.next_value_seed(seed)?;
+                    } else {
+                        let entries = map.next_value::<Vec<StreamEntry>>()?;
+                        for e in entries {
+                            if let (Some(id), Some(text)) = (e.id, e.text) {
+                                deferred.push((id, text));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        if !deferred.is_empty() {
+            let g = group.unwrap_or(Cow::Borrowed(""));
+            for (eid, etext) in deferred {
+                if self.is_local {
+                    if let Some(ref mut lm) = local_map {
+                        StatsIndex::insert_local_entry(
+                            lm,
+                            &mut self.stats.local_multiline_first,
+                            &self.stats.en_by_id,
+                            &g,
+                            eid,
+                            etext,
+                            self.norm_buf,
+                        );
+                    }
+                } else {
+                    self.stats
+                        .insert_en_entry(self.extra, &g, eid, etext, self.norm_buf);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct EntriesSeed<'a> {
+    stats: &'a mut StatsIndex,
+    extra: &'a mut FxHashMap<String, Vec<StatCandidate>>,
+    norm_buf: &'a mut String,
+    group: &'a Cow<'static, str>,
+    is_local: bool,
+    local_map: Option<&'a mut FxHashMap<String, Vec<StatCandidate>>>,
+}
+
+impl<'de, 'a> DeserializeSeed<'de> for EntriesSeed<'a> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de, 'a> Visitor<'de> for EntriesSeed<'a> {
+    type Value = ();
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("array of stat entries")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let mut local_map = self.local_map;
+        while let Some(e) = seq.next_element::<StreamEntry>()? {
+            let (Some(eid), Some(etext)) = (e.id, e.text) else {
+                continue;
+            };
+            if self.is_local {
+                if let Some(ref mut lm) = local_map {
+                    StatsIndex::insert_local_entry(
+                        lm,
+                        &mut self.stats.local_multiline_first,
+                        &self.stats.en_by_id,
+                        self.group,
+                        eid,
+                        etext,
+                        self.norm_buf,
+                    );
+                }
+            } else {
+                self.stats
+                    .insert_en_entry(self.extra, self.group, eid, etext, self.norm_buf);
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------- Helpers for local_to_english ----------
+
+fn strip_value_ranges_local(raw: &str) -> Cow<'_, str> {
+    if !raw.contains('(') {
+        return Cow::Borrowed(raw);
+    }
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'(' && i > last {
+            let prev = raw[..i].chars().next_back().unwrap();
+            if !prev.is_whitespace() && prev != '(' {
+                let mut j = i + 1;
+                let mut ok = true;
+                while j < n && bytes[j] != b')' {
+                    if bytes[j] == b'(' {
+                        ok = false;
+                        break;
+                    }
+                    let ch = raw[j..].chars().next().unwrap();
+                    if ch.is_whitespace() {
+                        ok = false;
+                        break;
+                    }
+                    j += ch.len_utf8();
+                }
+                if ok && j < n && bytes[j] == b')' {
+                    let inner = &raw[i + 1..j];
+                    let first_c = inner.chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+                    let last_c = inner.chars().next_back().map(|c| c.len_utf8()).unwrap_or(0);
+                    if inner.len() > first_c + last_c
+                        && inner[first_c..inner.len() - last_c].contains('-')
+                    {
+                        let buf = out.get_or_insert_with(|| String::with_capacity(n));
+                        buf.push_str(&raw[last..i]);
+                        last = j + 1;
+                        i = j + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&raw[last..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(raw),
+    }
+}
+
+fn replace_word_once(s: &str, word: &str, replacement: &str) -> String {
+    let tb = s.as_bytes();
+    let wlen = word.len();
+    let mut start = 0;
+    while let Some(rel) = s[start..].find(word) {
+        let pos = start + rel;
+        let end = pos + wlen;
+        let before_ok = pos == 0 || !(tb[pos - 1].is_ascii_alphanumeric() || tb[pos - 1] == b'_');
+        let after_ok = end == tb.len() || !(tb[end].is_ascii_alphanumeric() || tb[end] == b'_');
+        if before_ok && after_ok {
+            let mut out = String::with_capacity(s.len() + replacement.len());
+            out.push_str(&s[..pos]);
+            out.push_str(replacement);
+            out.push_str(&s[end..]);
+            return out;
+        }
+        start = end;
+    }
+    s.to_string()
+}
+
+fn extract_tpl_tokens(s: &str) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if bytes[i] == b'#' {
+            out.push(&s[i..i + 1]);
+            i += 1;
+        } else if bytes[i].is_ascii_digit()
+            || ((bytes[i] == b'+' || bytes[i] == b'-')
+                && i + 1 < n
+                && bytes[i + 1].is_ascii_digit())
+        {
+            if let Some((end, _, _)) = parse_signed_number_end(bytes, i) {
+                out.push(&s[i..end]);
+                i = end;
+                continue;
+            }
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn extract_nums_with_ranges(s: &str) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let maybe_num = bytes[i].is_ascii_digit()
+            || ((bytes[i] == b'+' || bytes[i] == b'-')
+                && i + 1 < n
+                && bytes[i + 1].is_ascii_digit());
+        if maybe_num {
+            if let Some((mut end, _, _)) = parse_signed_number_end(bytes, i) {
+                // Optional range suffix: ([^()\s]+-[^()\s]+)
+                if end < n && bytes[end] == b'(' {
+                    let mut j = end + 1;
+                    let mut ok = true;
+                    while j < n && bytes[j] != b')' {
+                        if bytes[j] == b'(' {
+                            ok = false;
+                            break;
+                        }
+                        let ch = s[j..].chars().next().unwrap();
+                        if ch.is_whitespace() {
+                            ok = false;
+                            break;
+                        }
+                        j += ch.len_utf8();
+                    }
+                    if ok && j < n && bytes[j] == b')' {
+                        let inner = &s[end + 1..j];
+                        let first_c = inner.chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+                        let last_c = inner.chars().next_back().map(|c| c.len_utf8()).unwrap_or(0);
+                        if inner.len() > first_c + last_c
+                            && inner[first_c..inner.len() - last_c].contains('-')
+                        {
+                            end = j + 1;
+                        }
+                    }
+                }
+                out.push(&s[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -599,15 +1466,30 @@ mod tests {
     use std::fs::File;
     use std::io::Read;
 
-    fn load_stats() -> StatsIndex {
+    fn load_stats_bytes() -> Vec<u8> {
         let f = File::open("../test/fixtures/data/stats.json.gz").unwrap();
         let mut gz = GzDecoder::new(f);
-        let mut s = String::new();
-        gz.read_to_string(&mut s).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        let mut b = Vec::new();
+        gz.read_to_end(&mut b).unwrap();
+        b
+    }
+
+    fn load_stats() -> StatsIndex {
+        let b = load_stats_bytes();
         let mut idx = StatsIndex::default();
-        assert!(idx.build(&v));
+        assert!(idx.build_from_bytes(&b));
         idx
+    }
+
+    #[test]
+    fn norm_handles_plus_and_signed_numbers() {
+        assert_eq!(norm("+12 to maximum Life"), "# to maximum Life");
+        assert_eq!(norm("++5 to Strength"), "# to Strength");
+        assert_eq!(norm("-10.5% to Fire Resistance"), "#% to Fire Resistance");
+        let mut buf = String::new();
+        let avg = norm_and_avg_into("Adds 10 to 20 Fire Damage", &mut buf);
+        assert_eq!(buf, "Adds # to # Fire Damage");
+        assert_eq!(avg, Some(15.0));
     }
 
     #[test]
@@ -638,5 +1520,25 @@ mod tests {
         assert_eq!(mods.len(), 1);
         assert!(mods[0].flipped);
         assert_eq!(mods[0].value, Some(-25.0));
+    }
+
+    #[test]
+    fn forged_rune_lookup_is_instant() {
+        let idx = load_stats();
+        let it = parse_item(
+            "Item Class: Wands\nRarity: Rare\nTest Wand\nAttuned Wand\n--------\nForged by the Passion of Aldur\n",
+        )
+        .unwrap();
+        let mods = idx.match_mods(&it);
+        assert!(mods.iter().any(|m| m.forged && m.tag == "rune"));
+    }
+
+    #[test]
+    fn sample_stream_and_local_to_english_work() {
+        let raw = std::fs::read("../test/fixtures/stats-sample.json").unwrap();
+        let mut idx = StatsIndex::default();
+        assert!(idx.build_sample_from_bytes(&raw));
+        assert!(!idx.index.is_empty());
+        assert!(idx.local_index.is_some());
     }
 }

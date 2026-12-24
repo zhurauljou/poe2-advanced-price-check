@@ -26,10 +26,11 @@ async function init() {
   currencyByText = new Map();
   for (const g of stat.result) {
     for (const e of g.entries) {
+      const imgUrl = e.image ? (/^https?:\/\//.test(e.image) ? e.image : `https://web.poecdn.com${e.image}`) : null;
       if (e.id && !currencyInfo.has(e.id)) {
-        currencyInfo.set(e.id, { text: e.text, image: e.image ? `https://web.poecdn.com${e.image}` : null });
+        currencyInfo.set(e.id, { text: e.text, image: imgUrl });
       }
-      if (e.text && e.image && !currencyByText.has(e.text)) currencyByText.set(e.text, `https://web.poecdn.com${e.image}`);
+      if (e.text && imgUrl && !currencyByText.has(e.text)) currencyByText.set(e.text, imgUrl);
     }
   }
 }
@@ -690,16 +691,6 @@ async function search(league, item, filters, relax = false) {
   const ids = (s.result || []).slice(0, 10);
   let listings = [];
   let listingsError = null; // search succeeded but listings didn't download (rate limit) — show how many were found, and the link
-  // Second price — "any roll of the same tier": how much the market values your particular rolls. Not needed if rolls
-  // were already lowered by auto-relax or there's nothing to lower. Runs alongside the listings fetch (its search uses
-  // another rate bucket). An error (rate limit) — simply go without it.
-  let floorP = null;
-  const loose = JSON.parse(JSON.stringify(f));
-  const tight = loose.mods.filter((m) => m.enabled && m.range && m.min != null && m.min > Math.ceil(m.range.lo));
-  if (!f.rollsLoosened && tight.length) {
-    tight.forEach((m) => { m.min = Math.ceil(m.range.lo); });
-    floorP = quickPrices(L, item, loose).then((v) => ({ v }), (e) => ({ e }));
-  }
   let fr = null;
   if (ids.length) {
     try {
@@ -731,18 +722,10 @@ async function search(league, item, filters, relax = false) {
       };
     });
   }
-  let floor = null;
-  const fl = floorP && await floorP;
-  if (fl && fl.e) {
-    if (fl.e.message.startsWith('⊘')) throw fl.e;
-    log('floor price skipped:', fl.e.message);
-  } else if (fl && !listingsError) {
-    floor = fl.v;
-  }
   // Listings in a currency with no rate (no poe.ninja prices for the league) aren't included in the estimate — the window says so.
   const unpriced = listings.filter((l) => l.amount != null && l.divine == null).length;
   return { total: s.total, url, listings, listingsError, unpriced, rates: api.ninja.rates, filters: f, dropped,
-    relaxStopped, floor };
+    relaxStopped, floor: null };
 }
 
 // Short search for the price: number of listings and prices of the 5 cheapest (in div).
