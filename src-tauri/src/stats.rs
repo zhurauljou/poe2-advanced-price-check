@@ -1,5 +1,5 @@
 use crate::parser::ParsedItem;
-use crate::weights::is_local_class;
+use crate::weights::{is_armour, is_local_class, is_martial_weapon, is_shield};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -78,13 +78,43 @@ fn paren_end_prefix(s: &str) -> Option<&str> {
 }
 
 #[inline]
-fn variant_of(item_class: &str) -> StatVariant {
+fn variant_for_stat(item_class: &str, base_en: &str) -> StatVariant {
     if item_class == "Jewels" {
-        StatVariant::Jewel
-    } else if is_local_class(item_class) {
-        StatVariant::Local
-    } else {
-        StatVariant::None
+        return StatVariant::Jewel;
+    }
+    match base_en {
+        "#% increased Attack Speed" | "# to Accuracy Rating" | "Culling Strike" => {
+            if is_martial_weapon(item_class) {
+                StatVariant::Local
+            } else {
+                StatVariant::None
+            }
+        }
+        "#% increased Block chance" => {
+            if is_shield(item_class) {
+                StatVariant::Local
+            } else {
+                StatVariant::None
+            }
+        }
+        "# to maximum Energy Shield"
+        | "# to Evasion Rating"
+        | "# to Armour"
+        | "#% increased Evasion Rating"
+        | "#% increased Armour" => {
+            if is_armour(item_class) {
+                StatVariant::Local
+            } else {
+                StatVariant::None
+            }
+        }
+        _ => {
+            if is_local_class(item_class) {
+                StatVariant::Local
+            } else {
+                StatVariant::None
+            }
+        }
     }
 }
 
@@ -284,6 +314,9 @@ fn forged_word(text: &str) -> Option<&str> {
 fn has_flip_word(s: &str) -> bool {
     s.contains(" reduced ")
         || s.contains(" less ")
+        || s.contains(" fewer ")
+        || s.contains(" shorter ")
+        || s.contains(" slower ")
         || s.contains(" уменьшение ")
         || s.contains(" снижение ")
         || s.contains(" меньше")
@@ -675,6 +708,9 @@ impl StatsIndex {
             for (a, b) in [
                 (" reduced ", " increased "),
                 (" less ", " more "),
+                (" fewer ", " additional "),
+                (" shorter ", " longer "),
+                (" slower ", " faster "),
                 (" уменьшение ", " увеличение "),
                 (" снижение ", " повышение "),
                 (" меньше", " больше"),
@@ -737,6 +773,9 @@ impl StatsIndex {
         if m.flipped {
             en = replace_word_once(&en, "increased", "reduced");
             en = replace_word_once(&en, "more", "less");
+            en = replace_word_once(&en, "additional", "fewer");
+            en = replace_word_once(&en, "longer", "shorter");
+            en = replace_word_once(&en, "faster", "slower");
         }
         let local_clean = strip_variant_any_local(&c.local);
         let tpl = extract_tpl_tokens(local_clean);
@@ -794,7 +833,7 @@ impl StatsIndex {
     fn pick<'a>(
         cands: &'a [StatCandidate],
         tag: &str,
-        variant: StatVariant,
+        item_class: &str,
     ) -> Option<&'a StatCandidate> {
         let group = Self::tag_group(tag);
         let target_group = if tag == "corrupted" && cands.iter().any(|c| c.group == "enchant") {
@@ -809,7 +848,8 @@ impl StatsIndex {
         let mut first: Option<&'a StatCandidate> = None;
         for c in cands {
             if c.group == target_group {
-                if c.variant == variant {
+                let want = variant_for_stat(item_class, strip_variant_any_en(&c.text));
+                if c.variant == want {
                     return Some(c);
                 }
                 if first.is_none() {
@@ -831,7 +871,7 @@ impl StatsIndex {
         if self.index.is_empty() {
             return Vec::new();
         }
-        let local_item = variant_of(&item.item_class);
+        let item_class = item.item_class.as_str();
         let ls = &item.mod_lines;
         let n = ls.len();
         let mut out = Vec::with_capacity(n);
@@ -856,7 +896,7 @@ impl StatsIndex {
                     join_buf.push('\n');
                     join_buf.push_str(&ls[i + 2].text);
                     if let Some(joined) = self.lookup_any(&join_buf, &mut join_norm_buf) {
-                        if let Some(c) = Self::pick(joined.cands, &l.tag, local_item) {
+                        if let Some(c) = Self::pick(joined.cands, &l.tag, item_class) {
                             out.push(MatchedMod {
                                 text: join_buf.clone(),
                                 tag: l.tag.clone(),
@@ -877,7 +917,7 @@ impl StatsIndex {
                 join_buf.push('\n');
                 join_buf.push_str(&ls[i + 1].text);
                 if let Some(joined) = self.lookup_any(&join_buf, &mut join_norm_buf) {
-                    if let Some(c) = Self::pick(joined.cands, &l.tag, local_item) {
+                    if let Some(c) = Self::pick(joined.cands, &l.tag, item_class) {
                         out.push(MatchedMod {
                             text: join_buf.clone(),
                             tag: l.tag.clone(),
@@ -910,7 +950,7 @@ impl StatsIndex {
             }
 
             if let Some(m) = self.lookup_any_pre_norm(&norm_buf, first_avg) {
-                if let Some(c) = Self::pick(m.cands, &l.tag, local_item) {
+                if let Some(c) = Self::pick(m.cands, &l.tag, item_class) {
                     out.push(MatchedMod {
                         text: l.text.clone(),
                         tag: l.tag.clone(),
@@ -995,7 +1035,7 @@ impl StatsIndex {
     pub fn stat_for(&self, text: &str, tag: &str, item_class: &str) -> Option<(String, Option<f64>)> {
         let mut norm_buf = String::with_capacity(text.len());
         let m = Self::lookup_in(&self.index, text, &mut norm_buf)?;
-        let c = Self::pick(m.cands, tag, variant_of(item_class))?;
+        let c = Self::pick(m.cands, tag, item_class)?;
         Some((c.id.to_string(), m.value))
     }
 
@@ -1523,6 +1563,20 @@ mod tests {
     }
 
     #[test]
+    fn flips_fewer_to_negative_additional() {
+        let idx = load_stats();
+        let it = parse_item(
+            "Item Class: Helmets\nRarity: Unique\nConstricting Command\nViper Cap\n--------\nRequire 4 fewer enemies to be Surrounded\n",
+        )
+        .unwrap();
+        let mods = idx.match_mods(&it);
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].stat_id.as_deref(), Some("explicit.stat_2267564181"));
+        assert!(mods[0].flipped);
+        assert_eq!(mods[0].value, Some(-4.0));
+    }
+
+    #[test]
     fn forged_rune_lookup_is_instant() {
         let idx = load_stats();
         let it = parse_item(
@@ -1540,5 +1594,61 @@ mod tests {
         assert!(idx.build_sample_from_bytes(&raw));
         assert!(!idx.index.is_empty());
         assert!(idx.local_index.is_some());
+    }
+
+    #[test]
+    fn domain_aware_local_vs_global_stat_ids() {
+        let idx = load_stats();
+
+        let gloves = parse_item(
+            "Item Class: Gloves\nRarity: Unique\nPlaguefinger\nGauze Wraps\n--------\n6% increased Attack Speed\n+120 to Accuracy Rating\n",
+        )
+        .unwrap();
+        let gm = idx.match_mods(&gloves);
+        assert_eq!(gm[0].stat_id.as_deref(), Some("explicit.stat_681332047")); // global AS
+        assert_eq!(gm[1].stat_id.as_deref(), Some("explicit.stat_803737631")); // global Accuracy
+
+        let bow = parse_item(
+            "Item Class: Bows\nRarity: Rare\nTest Bow\nShortbow\n--------\n15% increased Attack Speed\n",
+        )
+        .unwrap();
+        let bm = idx.match_mods(&bow);
+        assert_eq!(bm[0].stat_id.as_deref(), Some("explicit.stat_210067635")); // local AS
+
+        let helmet = parse_item(
+            "Item Class: Helmets\nRarity: Rare\nTest Helm\nIron Crown\n--------\n10% increased Block chance\n",
+        )
+        .unwrap();
+        assert_eq!(
+            idx.match_mods(&helmet)[0].stat_id.as_deref(),
+            Some("explicit.stat_4147897060") // global Block
+        );
+
+        let shield = parse_item(
+            "Item Class: Tower Shields\nRarity: Rare\nTest Shield\nBraced Tower Shield\n--------\n10% increased Block chance\n",
+        )
+        .unwrap();
+        assert_eq!(
+            idx.match_mods(&shield)[0].stat_id.as_deref(),
+            Some("explicit.stat_2481353198") // local Block
+        );
+
+        let staff = parse_item(
+            "Item Class: Staves\nRarity: Rare\nTest Staff\nAshen Staff\n--------\n+50 to Armour\n",
+        )
+        .unwrap();
+        assert_eq!(
+            idx.match_mods(&staff)[0].stat_id.as_deref(),
+            Some("explicit.stat_809229260") // global Armour
+        );
+
+        let body = parse_item(
+            "Item Class: Body Armours\nRarity: Rare\nTest Armour\nIron Cuirass\n--------\n+50 to Armour\n",
+        )
+        .unwrap();
+        assert_eq!(
+            idx.match_mods(&body)[0].stat_id.as_deref(),
+            Some("explicit.stat_3484657501") // local Armour
+        );
     }
 }

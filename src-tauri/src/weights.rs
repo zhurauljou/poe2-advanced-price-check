@@ -1,4 +1,6 @@
 use crate::stats::MatchedMod;
+use once_cell::sync::Lazy;
+use rustc_hash::FxHashMap;
 
 pub const ENABLE_FROM: f64 = 1.2;
 pub const KEEP_FROM: f64 = 2.0;
@@ -6,7 +8,7 @@ const DEMAND_KEY: f64 = 60.0;
 const DEMAND_HIGH: f64 = 30.0;
 const TIER_FACTOR: [f64; 7] = [1.0, 1.0, 0.85, 0.7, 0.5, 0.35, 0.25];
 const UNKNOWN_TIER: f64 = 0.8;
-const SHARE_POW: f64 = 1.5;
+const SHARE_POW: f64 = 1.2;
 
 pub const MARTIAL_WEAPONS: &[&str] = &[
     "One Hand Maces",
@@ -41,7 +43,7 @@ pub const ARMOUR: &[&str] = &[
 ];
 
 #[inline]
-fn is_martial_weapon(c: &str) -> bool {
+pub fn is_martial_weapon(c: &str) -> bool {
     matches!(
         c,
         "One Hand Maces"
@@ -72,7 +74,15 @@ fn is_caster_slot(c: &str) -> bool {
 }
 
 #[inline]
-fn is_armour(c: &str) -> bool {
+pub fn is_shield(c: &str) -> bool {
+    matches!(
+        c,
+        "Shields" | "Tower Shields" | "Crest Shields" | "Targes" | "Bucklers"
+    )
+}
+
+#[inline]
+pub fn is_armour(c: &str) -> bool {
     matches!(
         c,
         "Body Armours"
@@ -185,14 +195,24 @@ fn starts_with_ascii_ci(haystack: &str, needle: &str) -> bool {
 }
 
 #[inline]
+fn is_charm_slots_ci(t: &str) -> bool {
+    t.eq_ignore_ascii_case("Has # Charm Slot") || t.eq_ignore_ascii_case("# Charm Slot (Global)")
+}
+
+#[inline]
 fn is_any_key(t: &str) -> bool {
-    t == "# to Spirit" || (t.starts_with("# to Level of all ") && t.ends_with("Skills"))
+    let t = t.strip_prefix('+').unwrap_or(t);
+    t == "# to Spirit"
+        || (t.starts_with("# to Level of all ") && t.ends_with("Skills"))
+        || is_charm_slots(t)
 }
 
 #[inline]
 fn is_any_key_ci(t: &str) -> bool {
+    let t = t.strip_prefix('+').unwrap_or(t);
     t.eq_ignore_ascii_case("# to Spirit")
         || (starts_with_ascii_ci(t, "# to Level of all ") && ends_with_ascii_ci(t, "Skills"))
+        || is_charm_slots_ci(t)
 }
 
 #[inline]
@@ -201,6 +221,81 @@ fn is_crit_key(t: &str) -> bool {
         || t.starts_with("#% to Critical Hit Chance")
         || t.starts_with("#% increased Critical Damage Bonus")
         || t.starts_with("#% to Critical Damage Bonus")
+        || t.starts_with("#% increased Critical Spell ")
+        || t.starts_with("#% to Critical Spell ")
+}
+
+#[inline]
+fn is_gain_extra(t: &str) -> bool {
+    (t.starts_with("Gain #% of ") || t.starts_with("Attacks Gain #% of "))
+        && t.contains(" as Extra ")
+}
+
+#[inline]
+fn is_extra_proj(t: &str) -> bool {
+    matches!(
+        t,
+        "Bow Attacks fire # additional Arrows"
+            | "Spells fire # additional Projectiles"
+            | "Bow Attacks have #% Surpassing chance to fire an additional Projectile"
+    )
+}
+
+#[inline]
+fn is_reservation(t: &str) -> bool {
+    t.contains("Reservation Efficiency")
+}
+
+#[inline]
+fn is_armour_ele_or_deflection(t: &str) -> bool {
+    t.starts_with("#% of Armour also applies to ")
+        || t.starts_with("Gain Deflection Rating equal to #% of ")
+}
+
+#[inline]
+fn is_attack_scaling(t: &str) -> bool {
+    matches!(
+        t,
+        "#% increased Elemental Damage with Attacks"
+            | "#% increased Damage with Bow Skills"
+            | "#% increased Damage with Bows"
+    )
+}
+
+#[inline]
+fn is_charm_slots(t: &str) -> bool {
+    matches!(t, "Has # Charm Slot" | "# Charm Slot (Global)")
+}
+
+#[inline]
+fn is_jewel_key(t: &str) -> bool {
+    let t = t
+        .strip_prefix("Notable Passive Skills in Radius also grant ")
+        .or_else(|| t.strip_prefix("Small Passive Skills in Radius also grant "))
+        .unwrap_or(t);
+    is_crit_key(t)
+        || is_spell_key(t)
+        || is_gain_extra(t)
+        || is_reservation(t)
+        || is_attack_scaling(t)
+        || matches!(
+            t,
+            "#% increased maximum Energy Shield"
+                | "#% increased maximum Life"
+                | "#% increased maximum Mana"
+                | "#% increased Attack Speed"
+                | "#% increased Attack and Cast Speed"
+                | "Minions deal #% increased Damage"
+                | "Minions have #% increased Attack and Cast Speed"
+                | "#% increased Block chance"
+                | "#% to maximum Block chance"
+                | "#% increased Movement Speed"
+        )
+        || t.starts_with("#% increased Attack Speed with ")
+        || t.starts_with("Minions have #% increased Critical")
+        || t.starts_with("Penetrates #% ")
+        || t.contains("increased Effect of ")
+        || t.contains("increased Magnitude of ")
 }
 
 #[inline]
@@ -232,36 +327,73 @@ fn is_adds_dmg_to_attacks(t: &str) -> bool {
 
 fn slot_key_matches(item_class: &str, t: &str) -> bool {
     if is_martial_weapon(item_class) {
-        return is_crit_key(t);
+        return is_crit_key(t) || is_gain_extra(t) || is_extra_proj(t) || is_attack_scaling(t);
     }
     if is_caster_slot(item_class) {
-        return is_spell_key(t) || is_crit_key(t);
+        return is_spell_key(t)
+            || is_crit_key(t)
+            || is_gain_extra(t)
+            || is_extra_proj(t)
+            || t == "#% increased maximum Energy Shield";
     }
     match item_class {
         "Boots" => t == "#% increased Movement Speed",
-        "Rings" => t == "#% increased Rarity of Items found" || is_adds_dmg_to_attacks(t),
-        "Amulets" => t == "#% increased Rarity of Items found" || is_crit_key(t),
-        "Gloves" => {
-            t == "#% increased Attack Speed" || is_adds_dmg_to_attacks(t) || is_crit_key(t)
+        "Body Armours" => is_armour_ele_or_deflection(t) || is_reservation(t),
+        "Belts" => is_charm_slots(t) || is_attack_scaling(t) || t == "#% to Chaos Resistance",
+        "Rings" => {
+            t == "#% increased Rarity of Items found"
+                || is_adds_dmg_to_attacks(t)
+                || is_attack_scaling(t)
+                || t == "#% increased Cast Speed"
+                || t == "# to all Attributes"
         }
-        "Helmets" => t == "#% increased Rarity of Items found",
+        "Amulets" => {
+            t == "#% increased Rarity of Items found"
+                || is_crit_key(t)
+                || is_reservation(t)
+                || is_gain_extra(t)
+                || matches!(
+                    t,
+                    "#% increased maximum Energy Shield"
+                        | "#% increased maximum Life"
+                        | "#% increased maximum Mana"
+                        | "# to all Attributes"
+                )
+        }
+        "Gloves" => {
+            t == "#% increased Attack Speed"
+                || is_adds_dmg_to_attacks(t)
+                || is_crit_key(t)
+                || t == "#% increased Rarity of Items found"
+        }
+        "Helmets" => {
+            t == "#% increased Rarity of Items found"
+                || is_crit_key(t)
+                || is_reservation(t)
+                || is_armour_ele_or_deflection(t)
+        }
         "Quivers" => {
             t == "#% increased Attack Speed"
                 || t == "#% increased Projectile Speed"
                 || is_crit_key(t)
+                || is_adds_dmg_to_attacks(t)
+                || is_attack_scaling(t)
+                || is_extra_proj(t)
         }
         "Shields" | "Tower Shields" | "Crest Shields" | "Targes" | "Bucklers" => {
-            t.contains("Block chance")
+            t.contains("Block chance") || is_armour_ele_or_deflection(t)
         }
         "Sceptres" => {
             matches!(
                 t,
                 "Allies in your Presence deal #% increased Damage"
                     | "Allies in your Presence have #% increased Attack Speed"
+                    | "Allies in your Presence have #% increased Cast Speed"
                     | "Allies in your Presence have #% increased Critical Hit Chance"
                     | "Allies in your Presence have #% increased Critical Damage Bonus"
             ) || t.ends_with("maximum stacks of Puppet Master")
         }
+        "Jewels" => is_jewel_key(t),
         _ => false,
     }
 }
@@ -271,11 +403,18 @@ fn is_weak_cs(t: &str) -> bool {
     t.contains("Attribute Requirements")
         || t.contains("Light Radius")
         || t.contains("Stun Threshold")
+        || t.contains("Stun Recovery")
         || t.contains("Thorns")
         || t.contains("Mana Regeneration Rate")
         || t == "# to Accuracy Rating"
+        || t.contains("# Life Regeneration per second")
         || t.contains("Flask Charges")
+        || t.contains("Flask Life Recovery")
+        || t.contains("Flask Mana Recovery")
+        || t.contains("Recovery from Flasks")
+        || t.contains("Flask Effect Duration")
         || t.contains("Charm Charges")
+        || t.contains("Ailment Threshold")
         || t.ends_with("Duration on you")
 }
 
@@ -284,11 +423,18 @@ pub fn is_weak(template: &str) -> bool {
     contains_ascii_ci(template, "Attribute Requirements")
         || contains_ascii_ci(template, "Light Radius")
         || contains_ascii_ci(template, "Stun Threshold")
+        || contains_ascii_ci(template, "Stun Recovery")
         || contains_ascii_ci(template, "Thorns")
         || contains_ascii_ci(template, "Mana Regeneration Rate")
         || template.eq_ignore_ascii_case("# to Accuracy Rating")
+        || contains_ascii_ci(template, "# Life Regeneration per second")
         || contains_ascii_ci(template, "Flask Charges")
+        || contains_ascii_ci(template, "Flask Life Recovery")
+        || contains_ascii_ci(template, "Flask Mana Recovery")
+        || contains_ascii_ci(template, "Recovery from Flasks")
+        || contains_ascii_ci(template, "Flask Effect Duration")
         || contains_ascii_ci(template, "Charm Charges")
+        || contains_ascii_ci(template, "Ailment Threshold")
         || ends_with_ascii_ci(template, "Duration on you")
 }
 
@@ -350,6 +496,33 @@ impl Niche {
 
 const ALL_NICHES: [Niche; 3] = [Niche::Minions, Niche::Totems, Niche::Companions];
 
+static TIER_CAPS: Lazy<FxHashMap<String, FxHashMap<String, f64>>> = Lazy::new(|| {
+    serde_json::from_str(include_str!("tier_caps.json")).expect("valid embedded tier_caps.json")
+});
+
+pub fn tier_share(
+    item_class: &str,
+    template: Option<&str>,
+    range_hi: Option<f64>,
+    value: Option<f64>,
+) -> Option<f64> {
+    let tpl = template?;
+    let key = tpl
+        .strip_suffix(" (Local)")
+        .unwrap_or(tpl)
+        .replace("+#", "#")
+        .to_ascii_lowercase();
+    let cap = TIER_CAPS.get(item_class)?.get(&key)?;
+    if *cap <= 0.0 {
+        return None;
+    }
+    let top = range_hi.or(value).map(f64::abs)?;
+    if top <= 0.0 {
+        return None;
+    }
+    Some((top / *cap).clamp(0.0, 1.0))
+}
+
 pub fn tier_factor(tier: Option<u32>, share: Option<f64>) -> f64 {
     if let Some(s) = share {
         return ((s.powf(SHARE_POW) * 100.0).round() / 100.0).max(0.15);
@@ -386,7 +559,7 @@ pub fn weight(
     } else if weak {
         0.5
     } else {
-        2.0
+        1.85
     };
     let mut factor = tier_factor(tier, share);
     if let Some(dp) = demand_pct {
@@ -510,5 +683,69 @@ mod tests {
         assert!(!Niche::Minions.is_match("Dominion of the Wild"));
         assert!(Niche::Totems.is_match("+1 to maximum number of Totems"));
         assert!(!Niche::Totems.is_match("Totemistic power"));
+    }
+
+    #[test]
+    fn fixes_plus_skill_levels_and_spell_crit_damage() {
+        assert!(is_key("Bows", "+# to Level of all Tornado Shot Skills"));
+        let w_lvl = weight("Bows", Some("+# to Level of all Tornado Shot Skills"), Some(1), None, None);
+        assert!(w_lvl.key);
+        assert!(w_lvl.importance >= KEEP_FROM);
+
+        for slot in ["Wands", "Staves", "Foci", "Amulets"] {
+            assert!(
+                is_key(slot, "#% increased Critical Spell Damage Bonus"),
+                "expected Critical Spell Damage Bonus key on {slot}"
+            );
+            let w = weight(slot, Some("#% increased Critical Spell Damage Bonus"), Some(1), None, None);
+            assert!(w.key);
+        }
+    }
+
+    #[test]
+    fn expanded_slot_keys_and_jewel_keys() {
+        assert!(is_key("Wands", "Gain #% of Damage as Extra Fire Damage"));
+        assert!(is_key("Bows", "Gain #% of Damage as Extra Fire Damage"));
+        assert!(is_key("Bows", "Bow Attacks fire # additional Arrows"));
+        assert!(is_key("Quivers", "Bow Attacks fire # additional Arrows"));
+        assert!(is_key("Belts", "Has # Charm Slot"));
+        assert!(is_key("Body Armours", "# Charm Slot (Global)"));
+        assert!(is_key("Body Armours", "#% of Armour also applies to Elemental Damage"));
+        assert!(is_key("Jewels", "#% increased maximum Energy Shield"));
+        assert!(is_key(
+            "Jewels",
+            "Notable Passive Skills in Radius also grant Minions have #% increased Critical Damage Bonus"
+        ));
+    }
+
+    #[test]
+    fn non_key_t1_is_relaxable_and_weak_mods_disabled() {
+        let life = weight("Rings", Some("# to maximum Life"), Some(1), None, None);
+        assert!(!life.key);
+        assert!(life.importance >= ENABLE_FROM && life.importance < KEEP_FROM);
+
+        for tpl in ["# Life Regeneration per second", "#% increased Stun Recovery"] {
+            let w = weight("Boots", Some(tpl), Some(1), None, None);
+            assert!(!w.key);
+            assert!(w.importance < ENABLE_FROM, "{tpl} should be < ENABLE_FROM, got {}", w.importance);
+        }
+    }
+
+    #[test]
+    fn tier_share_uses_embedded_repoe_caps() {
+        let high = tier_share("Boots", Some("# to maximum Life"), Some(115.0), Some(110.0)).unwrap();
+        let low = tier_share("Boots", Some("# to maximum Life"), Some(22.0), Some(20.0)).unwrap();
+        assert!((high - 115.0 / 159.0).abs() < 0.02, "got {high}");
+        assert!((low - 22.0 / 159.0).abs() < 0.02, "got {low}");
+
+        let w_high = weight("Boots", Some("# to maximum Life"), Some(4), None, Some(high));
+        let w_low = weight("Boots", Some("# to maximum Life"), Some(4), None, Some(low));
+        assert!(w_high.importance >= ENABLE_FROM);
+        assert!(w_low.importance < ENABLE_FROM);
+
+        let ms_max = tier_share("Boots", Some("#% increased Movement Speed"), None, Some(35.0)).unwrap();
+        let ms_low = tier_share("Boots", Some("#% increased Movement Speed"), None, Some(15.0)).unwrap();
+        assert!((ms_max - 1.0).abs() < 1e-6);
+        assert!((ms_low - 15.0 / 35.0).abs() < 0.02);
     }
 }

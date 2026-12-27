@@ -124,12 +124,32 @@ function compareModel(t) {
   return { classify, missing, key, ours, order };
 }
 
+const CASTER_CLASSES = new Set(['Wands', 'Staves', 'Foci']);
+const WEAPON_CLASSES = new Set([
+  'One Hand Maces', 'Two Hand Maces', 'Quarterstaves', 'Bows', 'Crossbows', 'Spears', 'Flails', 'Claws',
+  'Daggers', 'One Hand Swords', 'Two Hand Swords', 'One Hand Axes', 'Two Hand Axes', 'Talismans',
+]);
+
+function isExtraKeyMod(text, itemClass) {
+  const t = String(text || '').replace(/ \(Local\)$/, '').trim();
+  if (/^\+?\d+ to Level of all .*Skills$/i.test(t) || /^\+?\d+ to Spirit$/i.test(t)) return true;
+  if (itemClass === 'Boots' && /^\d+% increased Movement Speed$/i.test(t)) return true;
+  if ((itemClass === 'Bows' || itemClass === 'Quivers') && /additional Arrows?$/i.test(t)) return true;
+  if (/\bCharm Slots?\b/i.test(t)) return true;
+  if (['Rings', 'Amulets', 'Helmets', 'Gloves'].includes(itemClass) && /increased Rarity of Items found$/i.test(t)) return true;
+  if (CASTER_CLASSES.has(itemClass) && (/Gain \d+% of .* as Extra /i.test(t) || /Critical Spell Damage Bonus/i.test(t) || /increased Spell Damage$/i.test(t) || /increased Cast Speed$/i.test(t))) return true;
+  if ((WEAPON_CLASSES.has(itemClass) || ['Amulets', 'Gloves', 'Quivers'].includes(itemClass))
+    && (/increased Critical Hit Chance|to Critical Hit Chance|Critical Damage Bonus|Gain \d+% of .* as Extra /i.test(t))) return true;
+  return false;
+}
+
 // "▲2 ▼1" in the listing row: how many of the competitor's mods are better and worse than yours, without hovering.
 // How many listing mods are better / worse than on your item (identical mods on trade are one sum, counted once).
 const STRONGER = 2;
 function cmpCounts(l) {
   if (!l.tip || !state || !state.filters) return { better: 0, worse: 0 };
   const { classify, key } = compareModel(l.tip);
+  const itemClass = state.item && state.item.itemClass;
   const seen = new Set();
   let better = 0;
   let worse = 0;
@@ -137,6 +157,10 @@ function cmpCounts(l) {
     if (!m.statId || seen.has(key(m.statId))) continue;
     seen.add(key(m.statId));
     const c = classify(m);
+    if (c === 'extra') {
+      if (isExtraKeyMod(m.text, itemClass)) better += 2;
+      continue;
+    }
     // A key mod (skill levels, the slot's main mod) weighs double: +5 vs your +4 is already a different item.
     const ours = state.filters.mods.find((x) => x.statId && key(x.statId) === key(m.statId));
     const w = ours && ours.key ? 2 : 1;
@@ -313,7 +337,7 @@ async function runSearch(relax = false) {
     heroRender();
     // History keeps the automatic check's price: a manual search with half the filters unchecked is another question.
     if (!state.estThin && relax) recordPrice(state.est);
-    loadElements(seq, false);
+    loadElements(seq, false, true);
     // Craft advice was computed as "sell as is" without an estimate (tab opened before the search finished; in step-by-step crafting
     // always) or with the old filters: recompute, right away if the tab is open, otherwise when it opens.
     if (craftFor === state || (craftFor === null && !$('tab-craft').hidden)) { craftFor = null; if (!$('tab-craft').hidden) loadCraft(); }

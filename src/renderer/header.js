@@ -124,7 +124,13 @@ const PROP_KEY = { Armour: 'ar', 'Evasion Rating': 'ev', 'Energy Shield': 'es', 
   'Critical Hit Chance': 'crit', 'Attacks per Second': 'aps', 'Uses Remaining': 'uses' };
 const PROP_OP = { pdps: 'pDPS ≥', edps: 'eDPS ≥', map_tier: '=' };
 // A tablet priced among full ones (exactly 10 uses) — "= 10", not "≥".
-const propOp = (p) => (p.key === 'uses' && p.max != null && Number(p.max) === Number(p.min) ? '=' : PROP_OP[p.key] || '≥');
+const propOp = (p) => {
+  if (p.key === 'uses' && p.max != null && Number(p.max) === Number(p.min)) return '=';
+  if (p.q20 && p.key !== 'uses' && p.key !== 'map_tier') {
+    return p.key === 'pdps' ? 'q20 pDPS ≥' : (PROP_OP[p.key] || 'q20 ≥');
+  }
+  return PROP_OP[p.key] || '≥';
+};
 // A used tablet priced by full ones: "6 of 10 · priced from full ones" instead of a confusing "6 = 10".
 const usesFromFull = (p) => p.key === 'uses' && p.enabled && p.full && p.value < p.full && Number(p.min) === p.full && state.searchable;
 const usesHtml = (i, p) => `<span class="tp on" data-ref="p:${i}" title="${esc(t('Partly used tablets are rarely listed — priced as a full one, scaled by the uses left (an assumption)'))} · ${esc(t('Searching by this — click to ignore'))}">${esc(p.label)}: <b>${p.value}</b> ${esc(t('of {n}', { n: p.full }))} <span class="tp-op">· ${esc(t('priced from full ones'))}</span></span>`;
@@ -146,7 +152,8 @@ function pick(ref, label, valueHtml, filter, op, field) {
   const bound = filter.enabled
     ? ` <span class="tp-op">${op}</span><input type="number" class="tp-in" data-ref="${ref}" data-f="${field}" value="${filter[field] ?? ''}">`
     : '';
-  return `<span class="tp${filter.enabled ? ' on' : ''}" data-ref="${ref}" title="${filter.enabled ? t('Searching by this — click to ignore') : t('Click to search by this')}">${label}: ${valueHtml}${bound}</span>`;
+  const q20Tip = filter.q20 ? `\n${t('Normalized to 20% quality ({val})', { val: fmt(filter.value) })}` : '';
+  return `<span class="tp${filter.enabled ? ' on' : ''}" data-ref="${ref}" title="${esc((filter.enabled ? t('Searching by this — click to ignore') : t('Click to search by this')) + q20Tip)}">${label}: ${valueHtml}${bound}</span>`;
 }
 
 // Tooltip line: values side by side, wrapped as whole units (no "·" at the end of a line).

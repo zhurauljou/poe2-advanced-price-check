@@ -2,7 +2,10 @@ use crate::api::{ApiClient, NinjaRates, NinjaRow, TRADE};
 use crate::files::log_line;
 use crate::parser::{ParsedItem, TierRange};
 use crate::stats::{OrdinalInfo, StatsIndex};
-use crate::weights::{is_aldur_weapon, niche_of, weight, ENABLE_FROM, KEEP_FROM};
+use crate::weights::{
+    is_aldur_weapon, is_armour, is_martial_weapon, niche_of, tier_share, weight, ENABLE_FROM,
+    KEEP_FROM,
+};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -13,8 +16,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-const PROP_MIN: f64 = 0.97;
+const PROP_MIN: f64 = 0.93;
 const PROP_LOOSE: f64 = 0.85;
+const SPIRIT_LOOSE: f64 = 0.97;
 const TABLET_USES: f64 = 10.0;
 const MIN_RESULTS: i64 = 5;
 const MAX_RELAX: usize = 3;
@@ -509,6 +513,8 @@ pub struct FilterMod {
     pub in_sum: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fractured_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -532,6 +538,8 @@ pub struct FilterProp {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full: Option<f64>,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub q20: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -647,6 +655,25 @@ fn roll_quality(v: Option<f64>, r: Option<&TierRange>) -> Option<f64> {
     Some(((v - r.lo) / (r.hi - r.lo)).clamp(0.0, 1.0))
 }
 
+#[inline]
+fn is_short_int_range(r: &TierRange) -> bool {
+    r.lo.fract() == 0.0 && r.hi.fract() == 0.0 && r.hi > r.lo && (r.hi - r.lo) <= 3.0
+}
+
+#[inline]
+fn can_loosen_roll(m: &FilterMod) -> bool {
+    if !m.enabled {
+        return false;
+    }
+    if m.min.is_some() && m.min == m.max {
+        return false;
+    }
+    let Some(ref r) = m.range else {
+        return false;
+    };
+    !is_short_int_range(r) && m.min.map_or(false, |mv| mv > r.lo.ceil())
+}
+
 fn min_for(v: Option<f64>, range: Option<&TierRange>, importance: f64) -> Option<f64> {
     let q = roll_quality(v, range);
     let (Some(q), Some(val), Some(r)) = (q, v, range) else {
@@ -742,6 +769,7 @@ fn prop_filters(item: &ParsedItem) -> Vec<FilterProp> {
                     max: if extra { None } else { Some(TABLET_USES) },
                     full: Some(TABLET_USES),
                     enabled: true,
+                    q20: false,
                 })
             })
             .collect();
@@ -774,10 +802,22 @@ fn prop_filters(item: &ParsedItem) -> Vec<FilterProp> {
                     max: if p.exact { Some(v) } else { None },
                     full: None,
                     enabled: p.exact || p.juice,
+                    q20: false,
                 })
             })
             .collect();
     }
+    let can_q20 = item.rarity == "Rare"
+        && !item.corrupted
+        && !item.sanctified
+        && !item.mirrored
+        && !item.unidentified
+        && item.quality_kind.is_none()
+        && item.quality.unwrap_or(0) < 20;
+    let q_scale = 1.20 / (1.0 + item.quality.unwrap_or(0) as f64 / 100.0);
+    let armour_q20 = can_q20 && is_armour(&item.item_class);
+    let weapon_q20 = can_q20 && is_martial_weapon(&item.item_class);
+
     PROPS
         .iter()
         .filter(|p| p.group.is_none())
@@ -786,6 +826,24 @@ fn prop_filters(item: &ParsedItem) -> Vec<FilterProp> {
             if v <= 0.0 {
                 return None;
             }
+            let (norm_v, q20) = if armour_q20 && matches!(p.key, "ar" | "ev" | "es" | "ward") {
+                let nv = (v * q_scale).floor();
+                (nv, nv > v)
+            } else if weapon_q20 && p.key == "pdps" {
+                let nv = ((v * q_scale) * 10.0).round() / 10.0;
+                (nv, nv > v)
+            } else if weapon_q20 && p.key == "dps" {
+                let pdps = item.props.get("pdps").copied().unwrap_or(0.0);
+                if pdps > 0.0 {
+                    let non_phys = (v - pdps).max(0.0);
+                    let nv = ((pdps * q_scale + non_phys) * 10.0).round() / 10.0;
+                    (nv, nv > v)
+                } else {
+                    (v, false)
+                }
+            } else {
+                (v, false)
+            };
             Some(FilterProp {
                 key: p.key.to_string(),
                 label: p.label.to_string(),
@@ -794,17 +852,25 @@ fn prop_filters(item: &ParsedItem) -> Vec<FilterProp> {
                 stat_id: None,
                 exact: false,
                 tight: p.tight,
-                value: v,
-                min: Some(prop_min(v, if p.tight { 1.0 } else { PROP_MIN })),
+                value: norm_v,
+                min: Some(prop_min(norm_v, if p.tight { 1.0 } else { PROP_MIN })),
                 max: None,
                 full: None,
                 enabled: !unique && !magic && !["pdps", "edps", "crit", "aps"].contains(&p.key),
+                q20,
             })
         })
         .collect()
 }
 
-fn pseudo_filters(mods: &mut [FilterMod]) -> Vec<FilterMod> {
+fn life_sum_threshold(item_class: &str) -> f64 {
+    match item_class {
+        "Body Armours" | "Belts" => 100.0,
+        _ => 75.0,
+    }
+}
+
+fn pseudo_filters(mods: &mut [FilterMod], item_class: &str) -> Vec<FilterMod> {
     let mut ele = [0.0_f64; 3]; // Fire, Cold, Lightning
     let mut chaos = 0.0_f64;
     let mut life = 0.0_f64;
@@ -869,11 +935,11 @@ fn pseudo_filters(mods: &mut [FilterMod]) -> Vec<FilterMod> {
     };
 
     let mut out = Vec::new();
-    let mut make = |id: &str, text: String, value: f64, group: &[usize], scale_ele: bool| {
+    let mut make = |id: &str, text: String, value: f64, group: &[usize], scale_ele: bool, force_on: bool| {
         if group.is_empty() {
             return;
         }
-        let on = group.iter().any(|&i| mods[i].enabled);
+        let on = force_on || group.iter().any(|&i| mods[i].enabled);
         let all_ranges = group.iter().all(|&i| mods[i].range.is_some());
         let range = if all_ranges {
             let mut lo = 0.0;
@@ -892,6 +958,11 @@ fn pseudo_filters(mods: &mut [FilterMod]) -> Vec<FilterMod> {
             mods[i].enabled = false;
             mods[i].in_sum = Some(id.to_string());
         }
+        let min = if value > 0.0 {
+            Some((value * 0.85).floor().max(1.0))
+        } else {
+            min_for(Some(value), range.as_ref(), 2.0)
+        };
         out.push(FilterMod {
             stat_id: Some(id.to_string()),
             text,
@@ -899,7 +970,7 @@ fn pseudo_filters(mods: &mut [FilterMod]) -> Vec<FilterMod> {
             value: Some(value),
             enabled: on,
             roll: roll_quality(Some(value), range.as_ref()),
-            min: min_for(Some(value), range.as_ref(), 2.0),
+            min,
             range,
             ..Default::default()
         });
@@ -912,6 +983,7 @@ fn pseudo_filters(mods: &mut [FilterMod]) -> Vec<FilterMod> {
         ele_sum,
         &used_ele,
         true,
+        ele_sum >= 55.0,
     );
     make(
         "pseudo.pseudo_total_chaos_resistance",
@@ -919,6 +991,7 @@ fn pseudo_filters(mods: &mut [FilterMod]) -> Vec<FilterMod> {
         chaos,
         &used_chaos,
         false,
+        chaos >= 20.0,
     );
     make(
         "pseudo.pseudo_total_life",
@@ -926,6 +999,7 @@ fn pseudo_filters(mods: &mut [FilterMod]) -> Vec<FilterMod> {
         life,
         &used_life,
         false,
+        life >= life_sum_threshold(item_class),
     );
     out
 }
@@ -1088,6 +1162,18 @@ pub fn element_variants(
     out
 }
 
+fn is_unique_variant(text: &str) -> bool {
+    text.starts_with("This item gains bonuses from Socketed ")
+        || text.starts_with("Can Allocate Passive Skills from the ")
+        || text.starts_with("You can only Socket ")
+        || text.starts_with("Life Leech recovers based on your ")
+        || text.starts_with("Grants effect of Guided ")
+        || text.starts_with("Targets affected by Abyssal Wasting ")
+        || text.starts_with("Abyssal Wasting you inflict ")
+        || text.contains("in Radius are transformed to apply to ")
+        || text.starts_with("Grants Skill: Purity of ")
+}
+
 pub fn prepare(
     mut item: ParsedItem,
     stats: &StatsIndex,
@@ -1106,14 +1192,21 @@ pub fn prepare(
     }
     let mut hidden_fixed = 0;
     if item.rarity == "Unique" && item.advanced {
-        let is_fixed = |m: &crate::stats::MatchedMod| {
-            m.tag == "explicit"
-                && m.range.is_none()
-                && m.text_range.is_none()
-                && !m.stat_id.as_deref().unwrap_or("").contains('|')
-        };
-        hidden_fixed = item.mods.iter().filter(|m| is_fixed(m)).count();
-        item.mods.retain(|m| !is_fixed(m));
+        hidden_fixed = item
+            .mods
+            .iter()
+            .filter(|m| {
+                let sid = m.stat_id.as_deref().unwrap_or("");
+                let uvar = m.tag == "explicit"
+                    && m.stat_id.is_some()
+                    && is_unique_variant(m.template.as_deref().unwrap_or(&m.text));
+                m.tag == "explicit"
+                    && m.range.is_none()
+                    && m.text_range.is_none()
+                    && !sid.contains('|')
+                    && !uvar
+            })
+            .count();
     }
 
     let exchange = ninja_by_name
@@ -1163,6 +1256,20 @@ pub fn prepare(
         None
     };
 
+    let unique_roll_count = if item.rarity == "Unique" {
+        item.mods
+            .iter()
+            .filter(|m| {
+                ["explicit", "desecrated", "enchant"].contains(&m.tag.as_str())
+                    && m.stat_id.is_some()
+                    && !m.stat_id.as_deref().unwrap_or("").contains('|')
+                    && m.range.as_ref().map_or(false, |r| r.hi > r.lo && r.hi > 0.0)
+            })
+            .count()
+    } else {
+        0
+    };
+
     let mut mods: Vec<FilterMod> = item
         .mods
         .iter()
@@ -1170,12 +1277,22 @@ pub fn prepare(
             let searchable = ["explicit", "fractured", "desecrated", "crafted"]
                 .contains(&m.tag.as_str());
             let jewel = item.item_class == "Jewels";
+            let share = if search_mods && !jewel && m.parts.is_none() {
+                tier_share(
+                    &item.item_class,
+                    m.template.as_deref(),
+                    m.range.as_ref().map(|r| r.hi),
+                    m.value,
+                )
+            } else {
+                None
+            };
             let mut w = weight(
                 &item.item_class,
                 m.template.as_deref(),
                 if jewel { None } else { m.tier },
                 None,
-                None,
+                share,
             );
             if jewel {
                 if let Some(ref tpl) = m.template {
@@ -1193,9 +1310,26 @@ pub fn prepare(
             }
             let sid = m.stat_id.as_deref().unwrap_or("");
             let option = sid.contains('|');
+            let unique_variant = item.rarity == "Unique"
+                && m.tag == "explicit"
+                && m.stat_id.is_some()
+                && is_unique_variant(m.template.as_deref().unwrap_or(&m.text));
+            let is_fixed = item.rarity == "Unique"
+                && item.advanced
+                && m.tag == "explicit"
+                && m.range.is_none()
+                && m.text_range.is_none()
+                && !option
+                && !unique_variant;
+            if unique_variant {
+                w.key = true;
+                w.importance = w.importance.max(2.6);
+            }
             let reduced = m.flipped
                 && m.value.map_or(false, |v| v < 0.0)
                 && m.range.as_ref().map_or(false, |r| r.lo >= 0.0);
+            let flipped_neg = m.flipped && m.value.map_or(false, |v| v < 0.0);
+            let eff_v = if reduced { m.value.map(|v| -v) } else { m.value };
             let inf_rune = m.tag == "rune" && INF_RUNE_RE.is_match(&m.text);
             let unique_random =
                 item.rarity == "Unique" && m.tag == "desecrated" && m.stat_id.is_some();
@@ -1204,19 +1338,40 @@ pub fn prepare(
                 && m.stat_id.is_some()
                 && !option
                 && m.range.as_ref().map_or(false, |r| r.hi > r.lo && r.hi > 0.0);
+            let discrete_good = rolls
+                && m.range.as_ref().map_or(false, is_short_int_range)
+                && eff_v.map_or(false, |v| v > m.range.as_ref().unwrap().lo);
+            if discrete_good {
+                w.key = true;
+                w.importance = w.importance.max(2.6);
+            }
+            let rq = if reduced {
+                roll_quality(m.value.map(|v| -v), m.range.as_ref())
+            } else {
+                roll_quality(m.value, m.range.as_ref())
+            };
+            let rolls_enabled = rolls
+                && (unique_roll_count < 3
+                    || discrete_good
+                    || w.key
+                    || rq.map_or(false, |q| q >= 0.60));
             let tpl = m.template.as_deref().unwrap_or("");
-            let enabled = m.forged
-                || inf_rune
-                || (option && m.tag == "explicit")
-                || rolls
-                || unique_random
-                || (m.stat_id.is_some()
-                    && search_mods
-                    && searchable
-                    && (w.importance >= ENABLE_FROM || w.key)
-                    && !is_covered(tpl));
+            let enabled = !is_fixed
+                && (m.forged
+                    || inf_rune
+                    || unique_variant
+                    || (option && m.tag == "explicit")
+                    || rolls_enabled
+                    || unique_random
+                    || (m.stat_id.is_some()
+                        && search_mods
+                        && searchable
+                        && (w.importance >= ENABLE_FROM || w.key)
+                        && !is_covered(tpl)));
             let max = if reduced {
                 min_for(m.value.map(|v| -v), m.range.as_ref(), w.importance).map(|x| -x)
+            } else if flipped_neg && m.range.is_none() {
+                m.value
             } else if !option
                 && m.value.map_or(false, |v| v.fract() == 0.0)
                 && LEVELS_RE.is_match(tpl)
@@ -1225,7 +1380,7 @@ pub fn prepare(
             } else {
                 None
             };
-            let min = if m.forged || inf_rune || reduced {
+            let min = if m.forged || inf_rune || reduced || (flipped_neg && m.range.is_none()) {
                 None
             } else if option {
                 if tpl.contains('#') { m.value } else { None }
@@ -1291,12 +1446,13 @@ pub fn prepare(
                 range: m.range.clone(),
                 in_sum: None,
                 fractured_only: false,
+                fixed: is_fixed,
             }
         })
         .collect();
 
     let mut all_mods = if search_mods {
-        pseudo_filters(&mut mods)
+        pseudo_filters(&mut mods, &item.item_class)
     } else {
         Vec::new()
     };
@@ -1311,13 +1467,37 @@ pub fn prepare(
             stats
                 .find(&format!("Grants Skill: {cleaned}"), "skill")
                 .and_then(|(sid, v)| {
+                    let mv = v?;
                     Some(FilterSkill {
-                        enabled: false,
+                        enabled: mv >= 19.0,
                         stat_id: sid,
-                        min: v?,
+                        min: mv,
                     })
                 })
         });
+
+    let mut exclude = Vec::new();
+    if search_mods && !item.unidentified && item.item_class == "Boots" {
+        let has_ms = item.mods.iter().any(|m| {
+            m.template
+                .as_deref()
+                .map(|t| t.strip_suffix(" (Local)").unwrap_or(t) == "#% increased Movement Speed")
+                .unwrap_or(false)
+        });
+        if !has_ms {
+            if let Some((stat_id, _)) =
+                stats.stat_for("10% increased Movement Speed", "explicit", "Boots")
+            {
+                exclude.push(FilterExclude {
+                    stat_id,
+                    text: "#% increased Movement Speed".to_string(),
+                    pct: None,
+                    enabled: true,
+                    any_kind: true,
+                });
+            }
+        }
+    }
 
     let mut filters = SearchFilters {
         use_type: true,
@@ -1358,7 +1538,7 @@ pub fn prepare(
         }),
         skill,
         flags: flag_filters(&item),
-        exclude: Vec::new(),
+        exclude,
         online: true,
         flex: true,
         price_currency: None,
@@ -1517,7 +1697,7 @@ pub fn build_query(item: &ParsedItem, f: &SearchFilters, stats: &StatsIndex) -> 
         .iter()
         .filter(|m| m.enabled && m.stat_id.is_some() && !m.option)
         .collect();
-    let minor: Vec<&FilterMod> = if f.flex {
+    let minor: Vec<&FilterMod> = if f.flex && item.rarity != "Unique" {
         regular.iter().copied().filter(|m| is_minor(m)).collect()
     } else {
         Vec::new()
@@ -1741,7 +1921,29 @@ enum RelaxAction {
     Quality(f64),
 }
 
-fn pick_weakest(f: &SearchFilters) -> Option<RelaxAction> {
+fn is_special_base(item: &ParsedItem) -> bool {
+    if matches!(item.rarity.as_str(), "Normal" | "Magic")
+        || matches!(item.item_class.as_str(), "Jewels" | "Sceptres")
+    {
+        return true;
+    }
+    matches!(
+        item.base_type.as_str(),
+        "Breach Ring"
+            | "Unset Ring"
+            | "Prismatic Ring"
+            | "Amethyst Ring"
+            | "Gold Ring"
+            | "Gold Amulet"
+            | "Solar Amulet"
+            | "Stellar Amulet"
+            | "Heavy Belt"
+            | "Utility Belt"
+            | "Fine Belt"
+    )
+}
+
+fn pick_weakest(f: &SearchFilters, item: &ParsedItem) -> Option<RelaxAction> {
     let mut best: Option<(f64, RelaxAction)> = None;
     let mut consider = |score: f64, act: RelaxAction| {
         if !score.is_finite() {
@@ -1752,14 +1954,7 @@ fn pick_weakest(f: &SearchFilters) -> Option<RelaxAction> {
         }
     };
 
-    if !f.rolls_loosened
-        && f.mods.iter().any(|m| {
-            m.enabled
-                && m.range.as_ref().map_or(false, |r| {
-                    m.min.map_or(false, |mv| mv > r.lo.ceil())
-                })
-        })
-    {
+    if !f.rolls_loosened && f.mods.iter().any(can_loosen_roll) {
         consider(0.2, RelaxAction::Rolls);
     }
     if let Some(ref s) = f.sockets {
@@ -1772,6 +1967,10 @@ fn pick_weakest(f: &SearchFilters) -> Option<RelaxAction> {
             consider(0.3, RelaxAction::Quality(q.min.unwrap_or(0.0)));
         }
     }
+    if f.use_type && !f.use_name && f.category.is_some() {
+        let score = if is_special_base(item) { 1.75 } else { 0.9 };
+        consider(score, RelaxAction::Base);
+    }
     if !f.props_loosened {
         let strict: Vec<String> = f
             .props
@@ -1780,17 +1979,14 @@ fn pick_weakest(f: &SearchFilters) -> Option<RelaxAction> {
                 p.enabled
                     && !p.exact
                     && p.min.map_or(false, |mv| {
-                        mv > prop_min(p.value, if p.tight { PROP_MIN } else { PROP_LOOSE })
+                        mv > prop_min(p.value, if p.tight { SPIRIT_LOOSE } else { PROP_LOOSE })
                     })
             })
             .map(|p| p.label.clone())
             .collect();
         if !strict.is_empty() {
-            consider(1.7, RelaxAction::PropLoose(strict.join(", ")));
+            consider(1.1, RelaxAction::PropLoose(strict.join(", ")));
         }
-    }
-    if f.use_type && !f.use_name && f.category.is_some() {
-        consider(1.75, RelaxAction::Base);
     }
     for (i, m) in f.mods.iter().enumerate() {
         if !m.enabled || m.stat_id.is_none() || m.option || m.key || m.importance >= KEEP_FROM {
@@ -1821,11 +2017,9 @@ fn apply_relax(f: &mut SearchFilters, act: &RelaxAction, base_type: &str) -> Val
     match act {
         RelaxAction::Rolls => {
             for m in &mut f.mods {
-                if m.enabled {
+                if can_loosen_roll(m) {
                     if let Some(ref r) = m.range {
-                        if m.min.map_or(false, |mv| mv > r.lo.ceil()) {
-                            m.min = Some(r.lo.ceil());
-                        }
+                        m.min = Some(r.lo.ceil());
                     }
                 }
             }
@@ -1835,7 +2029,7 @@ fn apply_relax(f: &mut SearchFilters, act: &RelaxAction, base_type: &str) -> Val
         RelaxAction::PropLoose(label) => {
             for p in &mut f.props {
                 if p.enabled && !p.exact {
-                    let loose = prop_min(p.value, if p.tight { PROP_MIN } else { PROP_LOOSE });
+                    let loose = prop_min(p.value, if p.tight { SPIRIT_LOOSE } else { PROP_LOOSE });
                     if p.min.map_or(false, |mv| mv > loose) {
                         p.min = Some(loose);
                     }
@@ -2017,7 +2211,7 @@ pub async fn search(
         if !relax || total >= MIN_RESULTS || attempt >= MAX_RELAX {
             break;
         }
-        let Some(act) = pick_weakest(&f) else { break };
+        let Some(act) = pick_weakest(&f, item) else { break };
         prev_f = Some(f.clone());
         dropped.push(apply_relax(&mut f, &act, &item.base_type));
     }
@@ -2215,4 +2409,489 @@ pub async fn exchange_offers(
         "total": total,
         "url": format!("{TRADE}/trade2/exchange/poe2/{league_enc}/{sid}"),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_item;
+    use flate2::read::GzDecoder;
+    use std::fs::File;
+    use std::io::Read;
+
+    fn load_stats() -> StatsIndex {
+        let f = File::open("../test/fixtures/data/stats.json.gz").unwrap();
+        let mut gz = GzDecoder::new(f);
+        let mut b = Vec::new();
+        gz.read_to_end(&mut b).unwrap();
+        let mut idx = StatsIndex::default();
+        assert!(idx.build_from_bytes(&b));
+        idx
+    }
+
+    #[test]
+    fn pseudo_filters_auto_enable_by_sum_thresholds() {
+        let mut mods = vec![
+            FilterMod {
+                stat_id: Some("explicit.fire".to_string()),
+                text: "+25% to Fire Resistance".to_string(),
+                tag: "explicit".to_string(),
+                template: Some("#% to Fire Resistance".to_string()),
+                value: Some(25.0),
+                enabled: false,
+                ..Default::default()
+            },
+            FilterMod {
+                stat_id: Some("explicit.cold".to_string()),
+                text: "+24% to Cold Resistance".to_string(),
+                tag: "explicit".to_string(),
+                template: Some("#% to Cold Resistance".to_string()),
+                value: Some(24.0),
+                enabled: false,
+                ..Default::default()
+            },
+            FilterMod {
+                stat_id: Some("explicit.light".to_string()),
+                text: "+23% to Lightning Resistance".to_string(),
+                tag: "explicit".to_string(),
+                template: Some("#% to Lightning Resistance".to_string()),
+                value: Some(23.0),
+                enabled: false,
+                ..Default::default()
+            },
+            FilterMod {
+                stat_id: Some("explicit.chaos".to_string()),
+                text: "+22% to Chaos Resistance".to_string(),
+                tag: "explicit".to_string(),
+                template: Some("#% to Chaos Resistance".to_string()),
+                value: Some(22.0),
+                enabled: false,
+                ..Default::default()
+            },
+        ];
+
+        let pseudos = pseudo_filters(&mut mods, "Boots");
+        let ele = pseudos
+            .iter()
+            .find(|p| p.stat_id.as_deref() == Some("pseudo.pseudo_total_elemental_resistance"))
+            .expect("expected ele res pseudo");
+        assert!(ele.enabled);
+        assert_eq!(ele.value, Some(72.0));
+        assert_eq!(ele.min, Some(61.0));
+
+        let chaos = pseudos
+            .iter()
+            .find(|p| p.stat_id.as_deref() == Some("pseudo.pseudo_total_chaos_resistance"))
+            .expect("expected chaos res pseudo");
+        assert!(chaos.enabled);
+        assert_eq!(chaos.value, Some(22.0));
+    }
+
+    #[test]
+    fn relax_order_prefers_base_and_proploose_for_generic_but_not_special_base() {
+        let make_filters = || SearchFilters {
+            use_type: true,
+            use_name: false,
+            category: Some("armour.boots".to_string()),
+            mods: vec![FilterMod {
+                stat_id: Some("explicit.mod".to_string()),
+                text: "+30% to Fire Resistance".to_string(),
+                tag: "explicit".to_string(),
+                importance: 1.30,
+                enabled: true,
+                ..Default::default()
+            }],
+            hidden_fixed: 0,
+            props: vec![FilterProp {
+                key: "es".to_string(),
+                label: "Energy Shield".to_string(),
+                value: 100.0,
+                min: Some(93.0),
+                enabled: true,
+                ..Default::default()
+            }],
+            ilvl: None,
+            req_level: None,
+            sockets: None,
+            gem_level: None,
+            quality: None,
+            skill: None,
+            flags: Vec::new(),
+            exclude: Vec::new(),
+            online: true,
+            flex: true,
+            price_currency: None,
+            option_min: None,
+            rolls_loosened: false,
+            props_loosened: false,
+        };
+
+        let boots = ParsedItem {
+            item_class: "Boots".to_string(),
+            rarity: "Rare".to_string(),
+            base_type: "Silk Slippers".to_string(),
+            ..Default::default()
+        };
+        let mut f = make_filters();
+        assert!(matches!(pick_weakest(&f, &boots), Some(RelaxAction::Base)));
+        f.use_type = false;
+        assert!(matches!(
+            pick_weakest(&f, &boots),
+            Some(RelaxAction::PropLoose(_))
+        ));
+        f.props_loosened = true;
+        assert!(matches!(pick_weakest(&f, &boots), Some(RelaxAction::Mod(0, _))));
+
+        let breach_ring = ParsedItem {
+            item_class: "Rings".to_string(),
+            rarity: "Rare".to_string(),
+            base_type: "Breach Ring".to_string(),
+            ..Default::default()
+        };
+        let mut fr = make_filters();
+        fr.category = Some("accessory.ring".to_string());
+        fr.props.clear();
+        assert!(matches!(
+            pick_weakest(&fr, &breach_ring),
+            Some(RelaxAction::Mod(0, _))
+        ));
+    }
+
+    #[test]
+    fn prepare_excludes_movement_speed_only_on_boots_without_it() {
+        let stats = load_stats();
+        let dicts = TradeDicts::default();
+        let ninja = HashMap::new();
+        let rates = NinjaRates::default();
+
+        let no_ms = parse_item(
+            "Item Class: Boots\nRarity: Rare\nTest Boots\nSilk Slippers\n--------\n+50 to maximum Life\n+25% to Fire Resistance\n",
+        )
+        .unwrap();
+        let prep_no_ms = prepare(no_ms, &stats, &dicts, &ninja, &rates);
+        assert_eq!(prep_no_ms.filters.exclude.len(), 1);
+        let ex = &prep_no_ms.filters.exclude[0];
+        assert_eq!(ex.text, "#% increased Movement Speed");
+        assert!(ex.enabled);
+        assert!(ex.any_kind);
+        assert_eq!(ex.pct, None);
+
+        let with_ms = parse_item(
+            "Item Class: Boots\nRarity: Rare\nTest Boots\nSilk Slippers\n--------\n30% increased Movement Speed\n+50 to maximum Life\n",
+        )
+        .unwrap();
+        let prep_with_ms = prepare(with_ms, &stats, &dicts, &ninja, &rates);
+        assert!(prep_with_ms.filters.exclude.is_empty());
+    }
+
+    #[test]
+    fn unique_build_query_never_uses_flex_count_group() {
+        let stats = load_stats();
+        let item = ParsedItem {
+            item_class: "Body Armours".to_string(),
+            rarity: "Unique".to_string(),
+            name: "Pragmatism".to_string(),
+            base_type: "Maji Platemail".to_string(),
+            ..Default::default()
+        };
+        let f = SearchFilters {
+            use_type: true,
+            use_name: true,
+            category: Some("armour.chest".to_string()),
+            mods: vec![
+                FilterMod {
+                    stat_id: Some("explicit.ar_ev".to_string()),
+                    text: "250% increased Armour and Evasion".to_string(),
+                    tag: "explicit".to_string(),
+                    importance: 1.6,
+                    enabled: true,
+                    min: Some(240.0),
+                    ..Default::default()
+                },
+                FilterMod {
+                    stat_id: Some("explicit.ele_res".to_string()),
+                    text: "+16% to all Elemental Resistances".to_string(),
+                    tag: "explicit".to_string(),
+                    importance: 1.6,
+                    enabled: true,
+                    min: Some(13.0),
+                    ..Default::default()
+                },
+                FilterMod {
+                    stat_id: Some("explicit.charms".to_string()),
+                    text: "+3 Charm Slots".to_string(),
+                    tag: "explicit".to_string(),
+                    importance: 1.6,
+                    enabled: true,
+                    min: Some(3.0),
+                    max: Some(3.0),
+                    ..Default::default()
+                },
+            ],
+            hidden_fixed: 3,
+            props: Vec::new(),
+            ilvl: None,
+            req_level: None,
+            sockets: None,
+            gem_level: None,
+            quality: None,
+            skill: None,
+            flags: Vec::new(),
+            exclude: Vec::new(),
+            online: true,
+            flex: true,
+            price_currency: None,
+            option_min: None,
+            rolls_loosened: false,
+            props_loosened: false,
+        };
+
+        let q = build_query(&item, &f, &stats);
+        let groups = q["query"]["stats"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["type"], "and");
+        assert_eq!(groups[0]["filters"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn relax_rolls_keeps_short_int_range_and_loosens_continuous_rolls() {
+        let mut f = SearchFilters {
+            use_type: true,
+            use_name: true,
+            category: Some("armour.chest".to_string()),
+            mods: vec![
+                FilterMod {
+                    stat_id: Some("explicit.ar_ev".to_string()),
+                    text: "250(200-260)% increased Armour and Evasion".to_string(),
+                    tag: "explicit".to_string(),
+                    importance: 1.6,
+                    enabled: true,
+                    value: Some(250.0),
+                    min: Some(240.0),
+                    range: Some(TierRange { lo: 200.0, hi: 260.0 }),
+                    ..Default::default()
+                },
+                FilterMod {
+                    stat_id: Some("explicit.charms".to_string()),
+                    text: "+3(1-3) Charm Slots".to_string(),
+                    tag: "explicit".to_string(),
+                    importance: 2.6,
+                    key: true,
+                    enabled: true,
+                    value: Some(3.0),
+                    min: Some(3.0),
+                    range: Some(TierRange { lo: 1.0, hi: 3.0 }),
+                    ..Default::default()
+                },
+            ],
+            hidden_fixed: 0,
+            props: Vec::new(),
+            ilvl: None,
+            req_level: None,
+            sockets: None,
+            gem_level: None,
+            quality: None,
+            skill: None,
+            flags: Vec::new(),
+            exclude: Vec::new(),
+            online: true,
+            flex: true,
+            price_currency: None,
+            option_min: None,
+            rolls_loosened: false,
+            props_loosened: false,
+        };
+
+        apply_relax(&mut f, &RelaxAction::Rolls, "Maji Platemail");
+        assert_eq!(f.mods[0].min, Some(200.0));
+        assert_eq!(f.mods[1].min, Some(3.0));
+    }
+
+    #[test]
+    fn prepare_marks_pragmatism_charm_slots_as_key_and_pinned() {
+        let stats = load_stats();
+        let dicts = TradeDicts::default();
+        let ninja = HashMap::new();
+        let rates = NinjaRates::default();
+
+        let item = parse_item(
+            "Item Class: Body Armours\nRarity: Unique\nPragmatism\nMaji Platemail\n--------\n{ Unique Modifier }\n250(200-260)% increased Armour and Evasion\n{ Unique Modifier }\n+16(10-20)% to all Elemental Resistances\n{ Unique Modifier }\n+3(1-3) Charm Slots\n",
+        )
+        .unwrap();
+        let prep = prepare(item, &stats, &dicts, &ninja, &rates);
+        let charm = prep
+            .filters
+            .mods
+            .iter()
+            .find(|m| m.text.contains("Charm Slot"))
+            .expect("expected Charm Slot mod");
+        assert!(charm.key);
+        assert!(charm.importance >= KEEP_FROM);
+        assert_eq!(charm.min, Some(3.0));
+    }
+
+    #[test]
+    fn normalizes_rare_armour_and_weapon_props_to_q20() {
+        let mut boots = ParsedItem {
+            item_class: "Boots".to_string(),
+            rarity: "Rare".to_string(),
+            quality: Some(0),
+            ..Default::default()
+        };
+        boots.props.insert("es".to_string(), 200.0);
+        let bp = prop_filters(&boots);
+        let es = bp.iter().find(|p| p.key == "es").unwrap();
+        assert_eq!(es.value, 240.0);
+        assert!(es.q20);
+        assert_eq!(es.min, Some(223.0));
+
+        let mut corr_boots = boots.clone();
+        corr_boots.corrupted = true;
+        let cbp = prop_filters(&corr_boots);
+        let ces = cbp.iter().find(|p| p.key == "es").unwrap();
+        assert_eq!(ces.value, 200.0);
+        assert!(!ces.q20);
+
+        let mut bow = ParsedItem {
+            item_class: "Bows".to_string(),
+            rarity: "Rare".to_string(),
+            quality: Some(0),
+            ..Default::default()
+        };
+        bow.props.insert("pdps".to_string(), 300.0);
+        bow.props.insert("edps".to_string(), 100.0);
+        bow.props.insert("dps".to_string(), 400.0);
+        let wp = prop_filters(&bow);
+        let pdps = wp.iter().find(|p| p.key == "pdps").unwrap();
+        let dps = wp.iter().find(|p| p.key == "dps").unwrap();
+        assert_eq!(pdps.value, 360.0);
+        assert!(pdps.q20);
+        assert_eq!(dps.value, 460.0);
+        assert!(dps.q20);
+    }
+
+    #[test]
+    fn unique_smart_roll_selection_filters_low_rolls_only_when_three_or_more() {
+        let stats = load_stats();
+        let dicts = TradeDicts::default();
+        let ninja = HashMap::new();
+        let rates = NinjaRates::default();
+
+        let low3 = parse_item(
+            "Item Class: Body Armours\nRarity: Unique\nPragmatism\nMaji Platemail\n--------\n{ Unique Modifier }\n205(200-260)% increased Armour and Evasion\n{ Unique Modifier }\n+11(10-20)% to all Elemental Resistances\n{ Unique Modifier }\n+3(1-3) Charm Slots\n",
+        )
+        .unwrap();
+        let p_low3 = prepare(low3, &stats, &dicts, &ninja, &rates);
+        let on_low3: Vec<&str> = p_low3
+            .filters
+            .mods
+            .iter()
+            .filter(|m| m.enabled)
+            .map(|m| m.text.as_str())
+            .collect();
+        assert_eq!(on_low3.len(), 1);
+        assert!(on_low3[0].contains("Charm Slot"));
+
+        let high3 = parse_item(
+            "Item Class: Body Armours\nRarity: Unique\nPragmatism\nMaji Platemail\n--------\n{ Unique Modifier }\n250(200-260)% increased Armour and Evasion\n{ Unique Modifier }\n+16(10-20)% to all Elemental Resistances\n{ Unique Modifier }\n+3(1-3) Charm Slots\n",
+        )
+        .unwrap();
+        let p_high3 = prepare(high3, &stats, &dicts, &ninja, &rates);
+        assert_eq!(p_high3.filters.mods.iter().filter(|m| m.enabled).count(), 3);
+
+        let low2 = parse_item(
+            "Item Class: Body Armours\nRarity: Unique\nPragmatism\nMaji Platemail\n--------\n{ Unique Modifier }\n205(200-260)% increased Armour and Evasion\n{ Unique Modifier }\n+11(10-20)% to all Elemental Resistances\n",
+        )
+        .unwrap();
+        let p_low2 = prepare(low2, &stats, &dicts, &ninja, &rates);
+        assert_eq!(p_low2.filters.mods.iter().filter(|m| m.enabled).count(), 2);
+    }
+
+    #[test]
+    fn unique_variants_enabled_and_fixed_mods_kept_collapsed() {
+        let stats = load_stats();
+        let dicts = TradeDicts::default();
+        let ninja = HashMap::new();
+        let rates = NinjaRates::default();
+
+        let belt = parse_item(
+            "Item Class: Belts\nRarity: Unique\nDarkness Enthroned\nFine Belt\n--------\n{ Unique Modifier }\n81(50-100)% increased effect of Socketed Augment Items\n{ Unique Modifier }\nThis item gains bonuses from Socketed Items as though it was a Helmet\n",
+        )
+        .unwrap();
+        let p_belt = prepare(belt, &stats, &dicts, &ninja, &rates);
+        let eff = p_belt
+            .filters
+            .mods
+            .iter()
+            .find(|m| m.text.contains("Socketed Augment Items"))
+            .expect("expected effect mod");
+        assert!(eff.enabled);
+        assert!(!eff.fixed);
+
+        let as_helm = p_belt
+            .filters
+            .mods
+            .iter()
+            .find(|m| m.text.contains("as though it was a Helmet"))
+            .expect("expected Darkness Enthroned variant mod");
+        assert_eq!(as_helm.stat_id.as_deref(), Some("explicit.stat_1458343515"));
+        assert!(as_helm.enabled);
+        assert!(as_helm.key);
+        assert!(!as_helm.fixed);
+
+        let prag = parse_item(
+            "Item Class: Body Armours\nRarity: Unique\nPragmatism\nMaji Platemail\n--------\n{ Unique Modifier }\n+3(1-3) Charm Slots\n{ Unique Modifier }\nCharms cannot be Used\n",
+        )
+        .unwrap();
+        let p_prag = prepare(prag, &stats, &dicts, &ninja, &rates);
+        assert_eq!(p_prag.filters.hidden_fixed, 1);
+        let fixed = p_prag
+            .filters
+            .mods
+            .iter()
+            .find(|m| m.text.contains("Charms cannot be Used"))
+            .expect("expected fixed mod kept in filters.mods");
+        assert!(fixed.fixed);
+        assert!(!fixed.enabled);
+    }
+
+    #[test]
+    fn constricting_command_fewer_surrounded_matches_and_pins_max() {
+        let stats = load_stats();
+        let dicts = TradeDicts::default();
+        let ninja = HashMap::new();
+        let rates = NinjaRates::default();
+
+        let adv = parse_item(
+            "Item Class: Helmets\nRarity: Unique\nConstricting Command\nViper Cap\n--------\n{ Unique Modifier }\n+99 to maximum Life\n{ Unique Modifier }\n+13(10-15) to all Attributes\n{ Unique Modifier }\n8.7 Life Regeneration per second\n{ Unique Modifier }\nRequire 4(2-4) fewer enemies to be Surrounded\n",
+        )
+        .unwrap();
+        let p_adv = prepare(adv, &stats, &dicts, &ninja, &rates);
+        let surr = p_adv
+            .filters
+            .mods
+            .iter()
+            .find(|m| m.text.contains("Surrounded"))
+            .expect("expected Surrounded mod");
+        assert_eq!(surr.stat_id.as_deref(), Some("explicit.stat_2267564181"));
+        assert!(surr.enabled);
+        assert!(surr.key);
+        assert_eq!(surr.min, None);
+        assert_eq!(surr.max, Some(-4.0));
+
+        let simple = parse_item(
+            "Item Class: Helmets\nRarity: Unique\nConstricting Command\nViper Cap\n--------\nRequire 4 fewer enemies to be Surrounded\n",
+        )
+        .unwrap();
+        let p_simple = prepare(simple, &stats, &dicts, &ninja, &rates);
+        let s_mod = p_simple
+            .filters
+            .mods
+            .iter()
+            .find(|m| m.text.contains("Surrounded"))
+            .expect("expected Surrounded mod in simple copy");
+        assert_eq!(s_mod.stat_id.as_deref(), Some("explicit.stat_2267564181"));
+        assert_eq!(s_mod.min, None);
+        assert_eq!(s_mod.max, Some(-4.0));
+    }
 }

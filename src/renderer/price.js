@@ -137,12 +137,17 @@ document.addEventListener('click', (e) => {
 
 // ---- Aldur runes: the same item in another element (Passion / Ire / Breath / Betrayal) ----
 let elementAlts = null; // { list: [{ element, rune, cost, needSocket, est, wait }], all }
-async function loadElements(seq, all) {
+async function loadElements(seq, all, auto = false) {
   const vars = await window.pc.elementVariants(state.item, state.filters).catch(() => []);
   // No options: also remove the previous search's block (otherwise it stayed on screen).
   if (seq !== searchSeq || !vars.length) { if (seq === searchSeq) { elementAlts = null; renderElements(); } return; }
   if (!elementAlts || !all) elementAlts = { list: vars.map((v) => ({ ...v, wait: false, est: undefined })), all };
   elementAlts.all = all;
+  // Save trade rate limit on cheap weapons: only auto-check another element for items worth >= 1 div.
+  if (auto && !(state.est != null && !state.estThin && state.est >= 1)) {
+    renderElements();
+    return;
+  }
   const todo = all ? elementAlts.list.filter((v) => v.est === undefined) : elementAlts.list.slice(0, 1); // right away just one, the best by demand
   for (const v of todo) {
     v.wait = true; renderElements();
@@ -172,7 +177,10 @@ function renderElements() {
   const best = elementAlts.list.filter((v) => v.est != null).sort((a, b) => (b.est - b.cost) - (a.est - a.cost))[0];
   const tip = best && now != null && best.est - best.cost > now * 1.15
     ? `<div class="verdict good">${esc(t('Worth more as {element}: socket {rune} and sell for ≈ {price}', { element: best.element, rune: best.rune, price: money(best.est) }))}</div>` : '';
-  const more = !elementAlts.all && elementAlts.list.length > 1 ? `<button class="link" data-act="elements">${esc(t('Check other elements ({n} searches)', { n: elementAlts.list.length - 1 }))}</button>` : '';
+  const noneChecked = elementAlts.list.every((v) => v.est === undefined && !v.wait);
+  const more = !elementAlts.all && (noneChecked || elementAlts.list.length > 1)
+    ? `<button class="link" data-act="elements">${esc(t('Check other elements ({n} searches)', { n: noneChecked ? elementAlts.list.length : elementAlts.list.length - 1 }))}</button>`
+    : '';
   box.innerHTML = `<div class="sect"><span>${esc(t('Other elements (Runes of Aldur)'))}</span></div>
     <div class="muted small" title="${esc(t('A Rune of Aldur permanently turns the elemental modifiers of a rare weapon into another element — so buyers of other elements are buyers of this item too'))}">${esc(t('The rune turns the elemental modifiers into another element for good'))}</div>
     ${rows}${tip}${more}`;
@@ -227,6 +235,8 @@ function confidence(total, head, cheapest = [], extra = '') {
 // How many days ago the listing was posted or repriced (trade: listing.indexed).
 // Median of a sorted list (for an even count, the lower of the two middle values).
 const mid = (a) => a[Math.floor((a.length - 1) / 2)];
+// Drop a lone bait/price-fix listing when it sits below half the 3rd-cheapest listing.
+const trimBait = (nums) => (nums.length >= 4 && nums[0] > 0 && nums[0] < nums[2] * 0.5 ? nums.slice(1) : nums);
 // Instant-buyout listings (ib) are a price one can actually pay now; «in person» ones are often forgotten or bait. Enough
 // (≥ 3) buyout listings — the estimate uses only those; fewer — all of them.
 const BUYOUT_MIN = 3;
@@ -236,7 +246,7 @@ const ageDays = (iso) => (iso ? (Date.now() - new Date(iso).getTime()) / 86400e3
 // Listing age line: fresh within a day, stale cheapest, trend "fresh ones cheaper/pricier".
 // Collapsed into an ⓘ icon by the estimate reliability (details in the tooltip): the full line overloaded the price block.
 // Stale cheapest listing: an icon in the warning color.
-function ageSummary(priced, usedFresh, usedBuyout) {
+function ageSummary(priced, usedFresh, usedBuyout, usedClean) {
   if (priced.length < 2) return '';
   const bits = [];
   const day = priced.filter((l) => l.age <= 1);
@@ -250,6 +260,7 @@ function ageSummary(priced, usedFresh, usedBuyout) {
     if (k < 0.85) bits.push(`↓ ${t('newer listings are cheaper')}`);
     else if (k > 1.15) bits.push(`↑ ${t('newer listings are pricier')}`);
   }
+  if (usedClean) bits.push(t('estimate from uncorrupted listings only'));
   if (usedFresh) bits.push(t('estimate from listings ≤ 3 days old'));
   if (usedBuyout) bits.push(t('estimate from instant-buyout listings only'));
   return bits.length ? ` <span class="ages-i${stale ? ' warn' : ''}" title="${esc(bits.join('\n'))}">${INFO_ICO}</span>` : '';
@@ -278,22 +289,32 @@ function renderTradeHero(r) {
   // Listing age: a stale cheap listing (unsold for a week+) inflates the picture, nobody buys at that price.
   // If there are enough fresh (≤ 3 days) listings, the estimate uses them; otherwise all, but with lower reliability.
   // edge = how much stronger a listing is than your item (▲ minus ▼ by mods): notably stronger (≥ 2) mustn't pull the estimate up.
-  const priced = r.listings.filter((l) => l.divine != null).map((l) => { const c = cmpCounts(l); return { div: l.divine * k, age: ageDays(l.indexed), edge: c.better - c.worse, dominates: c.better > 0 && !c.worse, ib: !l.whisper }; })
-    .sort((a, b) => a.div - b.div);
+  const isCleanItem = !state.item.corrupted && !state.item.sanctified && !state.item.mirrored;
+  const priced = r.listings.filter((l) => l.divine != null).map((l) => {
+    const c = cmpCounts(l);
+    const states = (l.tip && l.tip.states) || [];
+    const bricked = isCleanItem && states.some((s) => s === 'Corrupted' || s === 'Sanctified' || s === 'Mirrored');
+    return { div: l.divine * k, age: ageDays(l.indexed), edge: c.better - c.worse, dominates: c.better > 0 && !c.worse, ib: !l.whisper, bricked };
+  }).sort((a, b) => a.div - b.div);
   const stronger = (l) => l.edge >= STRONGER;
   // Most cheap listings are stronger than your item: estimate from those that aren't; if none, from the cheapest.
   const mostlyStronger = priced.length >= 3 && priced.slice(0, 5).filter(stronger).length * 2 > Math.min(5, priced.length);
   const weaker = mostlyStronger ? priced.filter((l) => !stronger(l)) : priced;
-  const pool = buyoutFirst(weaker);
+  const clean = isCleanItem ? weaker.filter((l) => !l.bricked) : weaker;
+  const usedClean = isCleanItem && clean.length >= BUYOUT_MIN && clean.length < weaker.length;
+  const cleanPool = usedClean ? clean : weaker;
+  const pool = buyoutFirst(cleanPool);
   const fresh = pool.filter((l) => l.age <= 3);
   const basis = mostlyStronger && pool.length < 2 ? [priced[0].div] : fresh.length >= 3 ? fresh.map((l) => l.div) : pool.map((l) => l.div);
-  const head = basis.slice(0, 5);
-  // A listing better in some mod and worse in none caps the price: nobody pays more for a weaker copy. Without it, setting
-  // the stronger ones aside left the dearer equal listings (Grand Spectrum +5%: four +7% at 5–8 div, estimate 12).
-  const dominant = priced.find((l) => l.dominates);
-  const est = dominant ? Math.min(mid(head), dominant.div) : mid(head);
+  const head = trimBait(basis).slice(0, 5);
+  const rawEst = mid(head);
+  // A listing better in some mod and worse in none caps the price — but only among clean, fresh buyout listings,
+  // and guarded against a single bait/price-fix listing dragging the estimate down.
+  const doms = pool.filter((l) => l.dominates && l.age <= 7);
+  const domCap = doms.length >= 2 ? doms[1].div : (doms.length === 1 && doms[0].div >= rawEst * 0.5 ? doms[0].div : null);
+  const est = domCap != null ? Math.min(rawEst, domCap) : rawEst;
   const median = mid(divs);
-  const ageInfo = ageSummary(priced, fresh.length >= 3 && fresh.length < priced.length, pool.length < weaker.length);
+  const ageInfo = ageSummary(priced, fresh.length >= 3 && fresh.length < priced.length, pool.length < cleanPool.length, usedClean);
   // A callout, not a text line; the "more ▲ than ▼" reasoning goes to the tooltip.
   const ageHtml = (mostlyStronger ? `<div class="callout warn" title="${esc(t('Most listings are stronger than your item (more ▲ than ▼) — estimated from the weaker ones; your item is likely worth less than the list suggests'))}">${esc(t('Most listings are stronger than yours — priced from the weaker ones'))}</div>` : '');
   // Fewer than MIN_LOTS prices behind the median is no estimate (core.js): shown grey with «?», kept out of the history,
@@ -426,7 +447,9 @@ document.addEventListener('click', (e) => {
 function missingKeyHtml() {
   const miss = (state.filters.exclude || []);
   if (!miss.length) return '';
-  return `<div class="miss-key">⚠ ${miss.map((x) => t('No "{mod}" — {pct}% of builds have it', { mod: esc(x.text), pct: fmt(x.pct) })).join('<br>')}
+  return `<div class="miss-key">⚠ ${miss.map((x) => (x.pct != null
+    ? t('No "{mod}" — {pct}% of builds have it', { mod: esc(x.text), pct: fmt(x.pct) })
+    : t('No "{mod}" — key modifier for this slot', { mod: esc(x.text) }))).join('<br>')}
     <small>${esc(t(miss.some((x) => x.enabled) ? 'Compared with listings that lack it too; with it the item would be worth much more — see Craft' : 'Listings with it are included — the estimate is likely too high'))}</small></div>`;
 }
 
@@ -437,7 +460,7 @@ function estimate(lots) {
   const k = usesScale();
   const sorted = buyoutFirst((lots || []).filter((l) => l.div != null).map((l) => ({ ...l, div: l.div * k })).sort((a, b) => a.div - b.div));
   const fresh = sorted.filter((l) => ageDays(l.indexed) <= 3);
-  const head = (fresh.length >= 3 ? fresh : sorted).slice(0, 5).map((l) => l.div);
+  const head = trimBait((fresh.length >= 3 ? fresh : sorted).map((l) => l.div)).slice(0, 5);
   return head.length ? mid(head) : null;
 }
 
@@ -464,8 +487,10 @@ function listPrice(div, cur = null) {
 function sellTilesHtml(priced, est, cheapest, median, n, total) {
   if (!est || !priced.length) return '';
   const active = priced.filter((l) => l.age < 7);
+  const saneActive = active.filter((l) => l.div >= est * 0.5);
+  const quickBase = (saneActive.length ? saneActive : active)[0] || priced[0];
   // One undercutting listing mustn't drag the "fast" price down: no lower than 60% of market.
-  const quick = Math.min(est * 0.95, Math.max(est * 0.6, (active[0] || priced[0]).div * 0.95));
+  const quick = Math.min(est * 0.95, Math.max(est * 0.6, quickBase.div * 0.95));
   const next = priced[Math.min(4, priced.length - 1)].div;
   const patient = Math.min(est * 2, Math.max(est * 1.2, next));
   // All three in the market price's currency: «1 div · quick 6 ex · patient 2 div» made you convert in your head.

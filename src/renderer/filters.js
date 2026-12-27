@@ -167,7 +167,7 @@ function renderFilters() {
   // Parts of sums (Σ resistances, Σ life) — under their sum, collapsed under "+ N mods"; an enabled part expands it.
   const rows = [];
   f.mods.forEach((m, i) => {
-    if (m.inSum) return;
+    if (m.inSum || m.fixed) return;
     rows.push(modRow(m, i));
     if (m.tag !== 'pseudo') return;
     const parts = f.mods.map((p, j) => [p, j]).filter(([p]) => p.inSum === m.statId);
@@ -179,8 +179,15 @@ function renderFilters() {
   // "Without the key mod": almost all builds wear it, but the item lacks it — compare with equally incomplete items.
   (f.exclude || []).forEach((x, j) => rows.push(`<div class="mod excl${x.enabled ? '' : ' off'}" data-x="${j}" title="${esc(t('Listings that have this modifier are excluded — your item lacks it'))}">
       <label><input type="checkbox" data-k="exclude"${x.enabled ? ' checked' : ''}><span class="imp"></span><span class="tcol">≠</span>
-        <span class="txt">${esc(t('Without: {mod}', { mod: x.text }))} <span class="dem hot">🔥 ${esc(t('{pct}% builds', { pct: fmt(x.pct) }))}</span></span></label></div>`));
-  if (f.hiddenFixed) rows.push(`<div class="muted small center">${esc(t('{n} fixed modifiers hidden — every copy has them', { n: f.hiddenFixed }))}</div>`);
+        <span class="txt">${esc(t('Without: {mod}', { mod: x.text }))} <span class="dem hot">🔥 ${esc(x.pct != null ? t('{pct}% builds', { pct: fmt(x.pct) }) : t('key slot mod'))}</span></span></label></div>`));
+  const fixedMods = f.mods.map((p, j) => [p, j]).filter(([p]) => p.fixed);
+  if (fixedMods.length) {
+    const open = openSums.has('__fixed__') || fixedMods.some(([p]) => p.enabled);
+    rows.push(`<div class="sum-toggle" data-sum="__fixed__" title="${esc(t('Every copy usually has these — click to expand and toggle manually'))}">${open ? '−' : '+'} ${esc(t('{n} fixed modifiers', { n: fixedMods.length }))}</div>`);
+    if (open) rows.push(`<div class="sum-parts">${fixedMods.map(([p, j]) => modRow(p, j)).join('')}</div>`);
+  } else if (f.hiddenFixed) {
+    rows.push(`<div class="muted small center">${esc(t('{n} fixed modifiers hidden — every copy has them', { n: f.hiddenFixed }))}</div>`);
+  }
   $('mods').innerHTML = rows.join('');
   $('mods').querySelectorAll('.mod[data-i]').forEach((row) => syncSlider(row, f.mods[+row.dataset.i]));
   updateFilterCount();
